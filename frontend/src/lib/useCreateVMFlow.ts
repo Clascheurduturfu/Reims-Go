@@ -89,7 +89,9 @@ export function useCreateVMFlow(opts: {
   const openWizardWithInstaller = async (item: CachedInstaller) => {
     if (!state || item.partial || item.kind === 'other' || !item.path || !(await loadWizardDrivers(item.kind))) return
     const existing = new Set((state.vms ?? []).map((v) => v.name.toLowerCase()))
-    const baseName = item.kind === 'ipsw' ? 'macos' : /^27(?:\.|$)|golden[\s_-]*gate/i.test(`${item.version ?? ''} ${item.name}`) ? 'macos-golden-gate' : 'macos-tahoe'
+    const baseName = item.kind === 'ipsw'
+      ? (stambhaAvailable ? 'macos' : 'macos-golden-gate')
+      : /^27(?:\.|$)|golden[\s_-]*gate/i.test(`${item.version ?? ''} ${item.name}`) ? 'macos-golden-gate' : 'macos-tahoe'
     let defaultName = baseName
     for (let i = 2; existing.has(defaultName.toLowerCase()); i++) {
       defaultName = `${baseName}-${i}`

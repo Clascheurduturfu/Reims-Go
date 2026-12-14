@@ -310,6 +310,10 @@ export function InstallAppUpdate() {
   return window['go']['app']['App']['InstallAppUpdate']();
 }
 
+export function InstallGoldenGateEngine() {
+  return window['go']['app']['App']['InstallGoldenGateEngine']();
+}
+
 export function InstallMarketPlugin(arg1, arg2) {
   return window['go']['app']['App']['InstallMarketPlugin'](arg1, arg2);
 }

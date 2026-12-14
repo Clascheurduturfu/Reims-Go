@@ -10,3 +10,15 @@ var amdLayerManifest []byte
 
 //go:embed assets/ReimsTools.iso
 var reimsToolsISO []byte
+
+//go:embed assets/guest_assemble_driver.py
+var guestAssembleDriverPy []byte
+
+//go:embed assets/rgfx_pointer_fix.py
+var rgfxPointerFixPy []byte
+
+//go:embed assets/guest-tools-agent.py
+var guestToolsAgentPy []byte
+
+//go:embed assets/bootstrap.sh.tmpl
+var recoveryBootstrapTemplate string

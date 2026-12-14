@@ -290,7 +290,7 @@ export const HostView: React.FC<Props> = ({
           locale={locale}
           channel={config?.runtime_channel === 'alpha' ? 'alpha' : 'stable'}
           installed={runtimes ?? []}
-          task={runtimeTask}
+          task={runtimeTask?.subject === 'golden-gate' ? null : runtimeTask}
           onChannel={onChannel}
           onInstall={onInstallRuntime}
           onActivate={activateRuntime}
@@ -329,7 +329,15 @@ export const HostView: React.FC<Props> = ({
       </section>
       <ArmRuntime locale={locale} installed={runtimes ?? []} onImport={importRuntime} importing={importing}
         onError={onError} deleteControl={deleteControl} />
-      <GoldenGateRuntime locale={locale} installed={runtimes ?? []} onError={onError} deleteControl={deleteControl} />
+      <GoldenGateRuntime
+        locale={locale}
+        installed={runtimes ?? []}
+        task={runtimeTask?.subject === 'golden-gate' ? runtimeTask : null}
+        onInstall={() => { void api.InstallGoldenGateEngine().catch((e) => onError(tr('failDownload'), e)) }}
+        onCancel={onCancelTask}
+        onError={onError}
+        deleteControl={deleteControl}
+      />
     </section>
   ) : null
 

@@ -93,14 +93,18 @@ export function ArmRuntime({ locale, installed, onImport, importing, onError, de
 interface GoldenGateProps {
   locale: Locale
   installed: InstalledRuntime[]
+  task: Task | null
+  onInstall: () => void
+  onCancel: (taskId: string) => void
   onError: (title: string, error: unknown) => void
   deleteControl?: (ref: string) => React.ReactNode
 }
 
-export function GoldenGateRuntime({ locale, installed, onError, deleteControl }: GoldenGateProps) {
+export function GoldenGateRuntime({ locale, installed, task, onInstall, onCancel, onError, deleteControl }: GoldenGateProps) {
   const tr = (key: I18nKey) => t(locale, key)
   const packages = installed.filter((rt) => rt.kind === GOLDEN_GATE_RUNTIME_KIND && !rt.bundled_with)
   const ready = hasGoldenGateRuntime(packages)
+  const running = task?.status === 'running'
   const getRuntime = () => api.OpenURL(ggRelease).catch((e) => onError(tr('failGeneric'), e))
   return (
     <section className="list runtime-card runtime-arm" aria-label={tr('ggRuntimeLabel')}>
@@ -111,12 +115,29 @@ export function GoldenGateRuntime({ locale, installed, onError, deleteControl }:
             <h3>{tr('ggRuntimeLabel')}</h3>
             <span className="badge rg-p-badge">{tr('ggRuntimeBetaBadge')}</span>
           </div>
-          {!ready && <div className="row-sub">{tr('ggRuntimeHelp')}</div>}
+          {running && task ? (
+            <div className="row-sub task-inline">
+              <LoaderCircle size={14} className="spin" aria-hidden="true" />
+              {task.percent >= 0 && (
+                <span className="progress rg-p-progress" aria-hidden="true">
+                  <span className="progress-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, task.percent / 100))})` }} />
+                </span>
+              )}
+              <span>{task.percent >= 0 ? `${Math.floor(task.percent)}%` : ''} {taskDetail(task)}</span>
+            </div>
+          ) : !ready && <div className="row-sub">{tr('ggRuntimeHelp')}</div>}
         </div>
-        {!ready && (
+        {running && task?.cancelable ? (
+          <div className="row-right">
+            <IconButton label={tr('pauseDownload')} icon={<Pause size={16} />} onClick={() => onCancel(task.id)} />
+          </div>
+        ) : !ready && (
           <div className="row-right">
             <Button variant="ghost" icon={<ExternalLink size={14} aria-hidden="true" />} onClick={getRuntime}>
               {tr('ggRuntimeGet')}
+            </Button>
+            <Button variant="primary" icon={<Download size={14} aria-hidden="true" />} onClick={onInstall}>
+              {tr('ggRuntimeInstall')}
             </Button>
           </div>
         )}

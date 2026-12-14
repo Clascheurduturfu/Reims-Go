@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+BRIDGE="__BRIDGE_URL__"
+WORK_DEV="$(ioreg -rc IOBlockStorageDevice | /usr/bin/perl -ne '
+  if (/"Device Characteristics"/) { $m = /"Serial Number"\s*=\s*"__WORK_SERIAL__"/ ? 1 : 0; }
+  if ($m && /"BSD Name"\s*=\s*"(disk\d+)"/) { print $1; exit; }
+' || true)"
+if [ -z "$WORK_DEV" ]; then
+  for d in $(diskutil list -plist physical | plutil -convert xml1 -o - - | grep -oE 'disk[0-9]+' | sort -u); do
+    if diskutil info -plist "$d" 2>/dev/null | /usr/bin/perl -0777 -ne 'exit 0 if m(<key>BusProtocol</key>\s*<string>PCI-Express</string>)i && m(<key>TotalSize</key>\s*<integer>(\d+)</integer>) && $1 >= 85000000000; exit 1'; then
+      WORK_DEV="$d"
+      break
+    fi
+  done
+fi
+if [ -z "$WORK_DEV" ]; then
+  echo "ERROR: Could not locate 90G GGWORK disk" >&2
+  exit 1
+fi
+if [ ! -d /Volumes/GGWORK ]; then
+  diskutil eraseDisk APFS GGWORK "/dev/$WORK_DEV"
+fi
+ROOT="/Volumes/GGWORK"
+mkdir -p "$ROOT/bootpy"
+curl -fsSL "$BRIDGE/sha256/__PYTHON_SHA__" -o "$ROOT/py.tar.gz"
+tar -xzf "$ROOT/py.tar.gz" -C "$ROOT/bootpy" --strip-components=1
+
+/usr/bin/perl -e '
+for my $f (@ARGV) {
+  open my $fh, "+<:raw", $f or next;
+  local $/; my $d = <$fh>;
+  substr($d, 0, 4) eq "\xcf\xfa\xed\xfe" or next;
+  my $nc = unpack("V", substr($d, 16, 4));
+  my $off = 32;
+  my $ch = 0;
+  for (1..$nc) {
+    my ($cmd, $sz) = unpack("VV", substr($d, $off, 8));
+    if ($cmd == 0x0c) {
+      my $no = unpack("V", substr($d, $off + 8, 4));
+      my $name = (split(/\0/, substr($d, $off + $no, $sz - $no)))[0];
+      if ($name =~ /libedit|libncurses|libpanel/) {
+        substr($d, $off, 4, pack("V", 0x80000018));
+        $ch++;
+      }
+    }
+    $off += $sz;
+  }
+  if ($ch) {
+    seek($fh, 0, 0); print $fh $d; truncate($fh, length($d));
+  }
+  close $fh;
+}
+' "$ROOT/bootpy/bin/python3.12" "$ROOT/bootpy/lib/libpython3.12.dylib" || true
+/usr/bin/codesign -f -s - "$ROOT/bootpy/bin/python3.12" "$ROOT/bootpy/lib/libpython3.12.dylib" || true
+
+curl -fsSL "$BRIDGE/rgfx_pointer_fix.py" -o "$ROOT/rgfx_pointer_fix.py"
+curl -fsSL "$BRIDGE/guest_assemble_driver.py" -o "$ROOT/gg_drv.py"
+exec "$ROOT/bootpy/bin/python3.12" -X utf8 "$ROOT/gg_drv.py" \
+  --bridge-url "$BRIDGE" \
+  --target-serial "__TARGET_SERIAL__" \
+  --work-serial "__WORK_SERIAL__"

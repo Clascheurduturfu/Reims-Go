@@ -171,8 +171,11 @@ func TestAdoptedLifecycleAndSafetyGates(t *testing.T) {
 	if info.DriverData["graphics"] != "reims-vgpu" || info.DriverData["disk_controller"] != "sata" || info.DriverData["disk_actual_bytes"] != int64(128) {
 		t.Fatalf("unexpected UI summary DriverData: %+v", info.DriverData)
 	}
-	if _, err := parseCreateOptions(map[string]any{"adopt_dir": srcVM, "import_mode": "invalid"}); err == nil {
+	if _, err := parseCreatePlan(map[string]any{"adopt_dir": srcVM, "import_mode": "invalid"}); err == nil {
 		t.Fatal("expected error for invalid import_mode")
+	}
+	if _, err := parseCreatePlan(map[string]any{"install_mode": "ipsw"}); err == nil {
+		t.Fatal("expected error when restore_ipsw is missing in ipsw mode")
 	}
 
 	if err := drv.Delete(context.Background(), "golden-gate-test", false, nil, nil); err != nil {

@@ -500,7 +500,7 @@ export const InstallersPage: React.FC<Props> = ({
                       <span>{tr('armRestoreGroup')}</span>
                       <span className="v2-rel-ver mono tnum">27.2.1 (26B131)</span>
                       <span className="badge rg-p-badge">Beta</span>
-                      <span className="badge rg-p-badge">ARM64 IPSW</span>
+                      <span className="badge rg-p-badge">IPSW</span>
                     </div>
                     <div className="v2-rel-meta">25.6 GB</div>
                   </div>

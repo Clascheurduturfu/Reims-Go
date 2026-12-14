@@ -108,7 +108,8 @@
   "armInstallModeManualDesc": "挂载已准备好的 Stambha 启动目录或 RAW 启动镜像，以及分区标识匹配的可写虚拟磁盘。",
   "armRestoreSlowDiskWarn": "数据目录不在固态硬盘上：恢复期间请让这块盘保持空闲，否则来宾系统的看门狗可能使安装中断。",
   "ggRuntimeLabel": "Golden Gate 引擎（macOS 27）",
-  "ggRuntimeHelp": "用于运行 macOS 27 Golden Gate 虚拟机的可选 x86-64 引擎，可自动识别本机已有的 ReimsManager 引擎。",
+  "ggRuntimeHelp": "用于运行与构建 macOS 27 Golden Gate 虚拟机的 x86-64 引擎，可自动识别本地 ReimsManager 引擎或在此一键下载安装。",
   "ggRuntimeGet": "下载 Golden Gate 引擎",
-  "ggRuntimeBetaBadge": "仅限导入 · 测试版"
+  "ggRuntimeInstall": "下载并安装",
+  "ggRuntimeBetaBadge": "测试版"
 }

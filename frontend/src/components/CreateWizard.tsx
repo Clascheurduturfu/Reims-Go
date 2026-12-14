@@ -6,7 +6,7 @@ import type { ParsedAppError } from '../i18n'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { AutoInstallDraftFields, defaultAutoInstallDraft, getAutoInstallFieldErrors, requiresAppleSLAConfirmation } from '../lib/autoInstallDraft'
 import { AUTO_RESOLUTION_OPTION, initialWizardManualResolution, resolveEffectiveWizardOpts, selectWizardResolution, switchWizardGraphics, toggleWizardBorderless } from '../lib/displayResolution'
-import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
+import { driverRunnerReady, GOLDEN_GATE_DRIVER_ID, isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
 import { FullscreenDisplayPreset, fullscreenDisplayPresets, resolveAutoDisplayPreset, windowDisplayPresets } from '../lib/format'
 import { defaultGuestDriver, restoreImageField } from '../lib/guestDrivers'
 import { findActiveInstallerTask, findRunningRestoreTask, taskStopAction, taskTitle } from '../lib/tasks'
@@ -62,8 +62,10 @@ export const CreateWizard: React.FC<Props> = ({
   const [armMode, setArmMode] = useState<'ipsw' | 'manual'>('ipsw')
   const [armUplink, setArmUplink] = useState<string | null>('')
   const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>(() =>
-    driverID === STAMBHA_DRIVER_ID && draft?.restoreImage ? { restore_ipsw: draft.restoreImage.path } : {})
-  const [restorePath, setRestorePath] = useState('')
+    (driverID === STAMBHA_DRIVER_ID || driverID === GOLDEN_GATE_DRIVER_ID) && draft?.restoreImage
+      ? { restore_ipsw: draft.restoreImage.path }
+      : {})
+  const [restorePath, setRestorePath] = useState(() => draft?.restoreImage?.path ?? '')
   const [driverCreating, setDriverCreating] = useState(false)
   const [canceling, setCanceling] = useState(false)
   const [dependencyBusy, setDependencyBusy] = useState(false)
@@ -78,10 +80,16 @@ export const CreateWizard: React.FC<Props> = ({
   const legacyDriver = !!activeDriver && isMacOSDriver(activeDriver.id)
   const armInstall = driverID === STAMBHA_DRIVER_ID && activeDriver?.create_schema?.properties?.restore_ipsw
     ? armMode : undefined
+  const ggInstall = driverID === GOLDEN_GATE_DRIVER_ID && activeDriver?.create_schema?.properties?.restore_ipsw
+    ? ((driverOpts.install_mode as string) === 'import' ? 'import' : 'ipsw')
+    : undefined
   const hiddenFields = armInstall === 'ipsw'
     ? ['boot_volume', 'usb_image', 'media_bus', 'raw_disk', 'stela_args']
-    : armInstall === 'manual' ? ['restore_ipsw', 'development_restore'] : []
-  const restoreField = activeDriver && restoreImageField(activeDriver, host)
+    : armInstall === 'manual' ? ['restore_ipsw', 'development_restore']
+      : ggInstall === 'ipsw' ? ['adopt_dir', 'import_mode']
+        : ggInstall === 'import' ? ['restore_ipsw', 'disk_gib', 'memory', 'cpus', 'resolution'] : []
+  const rawRestoreField = activeDriver && restoreImageField(activeDriver, host)
+  const restoreField = ggInstall === 'import' ? undefined : rawRestoreField
   const updateRestorePath = useCallback((path: string) => setRestorePath(path), [])
 
   const [opts, setOpts] = useState<CreateOpts>(() =>

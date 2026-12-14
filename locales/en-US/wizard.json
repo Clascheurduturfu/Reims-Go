@@ -108,7 +108,8 @@
   "armInstallModeManualDesc": "Attach an existing Stambha boot directory or RAW boot image and a matching writable virtual disk.",
   "armRestoreSlowDiskWarn": "The data folder is not on a solid-state drive: keep this disk idle during restore, or the guest watchdog may interrupt the installation.",
   "ggRuntimeLabel": "Golden Gate engine (macOS 27)",
-  "ggRuntimeHelp": "Optional x86-64 engine auto-detected from ReimsManager for macOS 27 Golden Gate VMs.",
+  "ggRuntimeHelp": "x86-64 HAO engine for macOS 27 Golden Gate VMs (auto-detected from ReimsManager if present, or install cleanly here).",
   "ggRuntimeGet": "Get Golden Gate engine",
-  "ggRuntimeBetaBadge": "Import only · Beta"
+  "ggRuntimeInstall": "Install engine",
+  "ggRuntimeBetaBadge": "Beta"
 }

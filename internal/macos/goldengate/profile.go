@@ -172,55 +172,112 @@ func validateProfileMedia(p ggProfile) error {
 	return nil
 }
 
-func parseCreateOptions(options map[string]any) (ggProfile, error) {
+type parsedCreatePlan struct {
+	mode     string // "ipsw" or "import"
+	ipswPath string
+	diskGiB  int
+	profile  ggProfile
+}
+
+func parseCreatePlan(options map[string]any) (parsedCreatePlan, error) {
 	adoptDir, _ := options["adopt_dir"].(string)
 	adoptDir = strings.TrimSpace(adoptDir)
-	if adoptDir == "" {
-		return ggProfile{}, errors.New("adopt_dir is required in Phase 1 (point to an existing ReimsManager Golden Gate VM folder)")
-	}
-	profile, err := readAdoptedConfig(adoptDir)
-	if err != nil {
-		return ggProfile{}, err
-	}
-	profile.ImportMode = "copy"
-	if mode, ok := options["import_mode"].(string); ok && strings.TrimSpace(mode) != "" {
-		switch strings.ToLower(strings.TrimSpace(mode)) {
-		case "copy", "overlay", "link":
-			profile.ImportMode = strings.ToLower(strings.TrimSpace(mode))
-		default:
-			return ggProfile{}, fmt.Errorf("invalid import_mode %q (want copy, overlay, or link)", mode)
-		}
-	} else if v, ok := options["overlay_mode"].(bool); ok {
-		if v {
-			profile.ImportMode = "overlay"
+	ipswPath, _ := options["restore_ipsw"].(string)
+	ipswPath = strings.TrimSpace(ipswPath)
+	rawMode, _ := options["install_mode"].(string)
+	mode := strings.ToLower(strings.TrimSpace(rawMode))
+	if mode == "" {
+		if ipswPath != "" || adoptDir == "" {
+			mode = "ipsw"
 		} else {
-			profile.ImportMode = "link"
+			mode = "import"
 		}
 	}
-	profile.OverlayMode = profile.ImportMode == "overlay"
+	if mode != "ipsw" && mode != "import" {
+		return parsedCreatePlan{}, fmt.Errorf("invalid install_mode %q (want ipsw or import)", rawMode)
+	}
+
+	diskGiB := 100
+	var profile ggProfile
+	if mode == "import" {
+		if adoptDir == "" {
+			return parsedCreatePlan{}, errors.New("select an existing ReimsManager Golden Gate VM folder")
+		}
+		var err error
+		profile, err = readAdoptedConfig(adoptDir)
+		if err != nil {
+			return parsedCreatePlan{}, err
+		}
+		profile.ImportMode = "copy"
+		if impMode, ok := options["import_mode"].(string); ok && strings.TrimSpace(impMode) != "" {
+			switch strings.ToLower(strings.TrimSpace(impMode)) {
+			case "copy", "overlay", "link":
+				profile.ImportMode = strings.ToLower(strings.TrimSpace(impMode))
+			default:
+				return parsedCreatePlan{}, fmt.Errorf("invalid import_mode %q (want copy, overlay, or link)", impMode)
+			}
+		} else if v, ok := options["overlay_mode"].(bool); ok {
+			if v {
+				profile.ImportMode = "overlay"
+			} else {
+				profile.ImportMode = "link"
+			}
+		}
+		profile.OverlayMode = profile.ImportMode == "overlay"
+	} else {
+		if ipswPath == "" {
+			return parsedCreatePlan{}, errors.New("select a macOS 27 IPSW restore image")
+		}
+		if err := validateIPSWFile(ipswPath); err != nil {
+			return parsedCreatePlan{}, err
+		}
+		if g, ok := asInt(options["disk_gib"]); ok && g > 0 {
+			if g < 64 || g > 2048 {
+				return parsedCreatePlan{}, errors.New("Golden Gate system disk size must be 64–2048 GiB")
+			}
+			diskGiB = g
+		}
+		mac, err := randomAppleMAC()
+		if err != nil {
+			mac = "52:54:00:27:00:01"
+		}
+		profile = ggProfile{
+			Adopted:         false,
+			ImportMode:      "ipsw",
+			CPUs:            8,
+			MemoryMiB:       16384,
+			Resolution:      "1920x1080",
+			CPUModel:        staticCPUModel,
+			MAC:             mac,
+			Audio:           "dsound",
+			GPU:             "auto",
+			AMDUnifiedLayer: true,
+		}
+	}
+
 	if memStr, ok := options["memory"].(string); ok && strings.TrimSpace(memStr) != "" {
 		gb, okGB := reims.ParseSizeGB(memStr)
 		if !okGB || gb < 8 || gb > 256 {
-			return ggProfile{}, errors.New("Golden Gate requires 8–256 GB of VM memory")
+			return parsedCreatePlan{}, errors.New("Golden Gate requires 8–256 GB of VM memory")
 		}
 		profile.MemoryMiB = int(gb * 1024)
 	}
 	if cpus, ok := asInt(options["cpus"]); ok && cpus > 0 {
 		if cpus < 1 || cpus > 64 {
-			return ggProfile{}, errors.New("Golden Gate supports 1–64 CPU cores")
+			return parsedCreatePlan{}, errors.New("Golden Gate supports 1–64 CPU cores")
 		}
 		profile.CPUs = cpus
 	}
 	if res, ok := options["resolution"].(string); ok && strings.TrimSpace(res) != "" {
 		res = strings.TrimSpace(res)
 		if !reRes.MatchString(res) {
-			return ggProfile{}, fmt.Errorf("invalid display resolution %q (expected WIDTHxHEIGHT)", res)
+			return parsedCreatePlan{}, fmt.Errorf("invalid display resolution %q (expected WIDTHxHEIGHT)", res)
 		}
 		profile.Resolution = res
 	}
 	if gpu, ok := options["gpu"].(string); ok && strings.TrimSpace(gpu) != "" {
 		if err := validateGPUSelector(gpu); err != nil {
-			return ggProfile{}, err
+			return parsedCreatePlan{}, err
 		}
 		profile.GPU = strings.TrimSpace(gpu)
 	}
@@ -236,7 +293,12 @@ func parseCreateOptions(options map[string]any) (ggProfile, error) {
 	if profile.SMCOSK == "" {
 		profile.SMCOSK = strings.TrimSpace(os.Getenv("REIMS_GG_SMC_OSK"))
 	}
-	return profile, validateProfileMedia(profile)
+	if mode == "import" {
+		if err := validateProfileMedia(profile); err != nil {
+			return parsedCreatePlan{}, err
+		}
+	}
+	return parsedCreatePlan{mode: mode, ipswPath: ipswPath, diskGiB: diskGiB, profile: profile}, nil
 }
 
 func asInt(v any) (int, bool) {
@@ -358,8 +420,13 @@ func (d *GoldenGateDriver) ValidateCreate(ctx context.Context, req driver.Create
 	if req.Dir != "" {
 		return []driver.ValidationIssue{{Field: "dir", Message: "Golden Gate stores its VM profile inside the data root"}}
 	}
-	if _, err := parseCreateOptions(req.Options); err != nil {
-		return []driver.ValidationIssue{{Field: "adopt_dir", Message: err.Error()}}
+	plan, err := parseCreatePlan(req.Options)
+	if err != nil {
+		field := "adopt_dir"
+		if plan.mode == "ipsw" || strings.Contains(err.Error(), "IPSW") {
+			field = "restore_ipsw"
+		}
+		return []driver.ValidationIssue{{Field: field, Message: err.Error()}}
 	}
 	_ = ctx
 	return nil
@@ -369,10 +436,11 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 	if issues := d.ValidateCreate(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
-	profile, err := parseCreateOptions(req.Options)
+	plan, err := parseCreatePlan(req.Options)
 	if err != nil {
 		return err
 	}
+	profile := plan.profile
 	dir, err := d.directory(req.Name)
 	if err != nil {
 		return err
@@ -391,7 +459,17 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 		return err
 	}
 	cfg := d.config()
+	createdOK := false
+	defer func() {
+		if !createdOK && plan.mode == "ipsw" {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	switch profile.ImportMode {
+	case "ipsw":
+		if err := runIPSWBuild(ctx, cfg, dir, &profile, plan.ipswPath, plan.diskGiB, stdout); err != nil {
+			return err
+		}
 	case "overlay":
 		if err := prepareDevOverlay(ctx, &cfg, dir, &profile); err != nil {
 			return err
@@ -408,6 +486,7 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 		_ = os.Remove(filepath.Join(dir, driver.OwnerMarkerFile))
 		return err
 	}
+	createdOK = true
 	if stdout != nil {
 		fmt.Fprintf(stdout, "Created %s\n", req.Name)
 	}

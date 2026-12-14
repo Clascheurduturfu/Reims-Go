@@ -169,6 +169,8 @@ export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
 
 export function InstallAppUpdate():Promise<void>;
 
+export function InstallGoldenGateEngine():Promise<string>;
+
 export function InstallMarketPlugin(arg1:string,arg2:boolean):Promise<plugin.PluginInfo>;
 
 export function InstallMarketPluginVersion(arg1:string,arg2:string):Promise<plugin.PluginInfo>;

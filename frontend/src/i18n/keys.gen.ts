@@ -514,6 +514,7 @@ export type I18nKey =
   | "ggRuntimeBetaBadge"
   | "ggRuntimeGet"
   | "ggRuntimeHelp"
+  | "ggRuntimeInstall"
   | "ggRuntimeLabel"
   | "githubMirrorCustomPlaceholder"
   | "githubMirrorEndpointSub"

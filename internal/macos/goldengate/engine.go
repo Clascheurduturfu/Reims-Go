@@ -163,6 +163,80 @@ func ImportLocalEngine(ctx context.Context, cfg *config.Config, srcDir string) (
 	if err := mirrorTree(srcDir, dstDir); err != nil {
 		return rt.Installed{}, err
 	}
+	return writeEngineManifest(ctx, dstDir, meta)
+}
+
+// DownloadAndInstallEngine downloads the pinned Golden Gate Windows engine from
+// GitHub Releases, verifies SHA-256, and installs it under cfg.RuntimesDir().
+func DownloadAndInstallEngine(ctx context.Context, cfg *config.Config, onStep func(string), onProgress func(done, total int64)) (rt.Installed, error) {
+	if cfg == nil || strings.TrimSpace(cfg.RuntimesDir()) == "" {
+		return rt.Installed{}, errors.New("data root is not configured")
+	}
+	cacheDir := filepath.Join(cfg.XDGDataDir(), "goldengate", "cache")
+	if onStep != nil {
+		onStep("Downloading Golden Gate engine (" + pinnedEngineTag + ")")
+	}
+	engZip := pinnedAsset{Name: pinnedEngineZipName, URL: pinnedEngineZipURL, SHA256: pinnedEngineZipSHA}
+	zipPath, err := ensurePinnedFile(ctx, newDownloadClient(), cacheDir, engZip, onProgress)
+	if err != nil {
+		return rt.Installed{}, err
+	}
+	if onStep != nil {
+		onStep("Extracting Golden Gate engine")
+	}
+	stageDir, err := os.MkdirTemp(filepath.Join(cfg.XDGDataDir(), "goldengate"), ".engine-stage-*")
+	if err != nil {
+		return rt.Installed{}, err
+	}
+	defer os.RemoveAll(stageDir)
+	if err := extractZipArchive(zipPath, stageDir); err != nil {
+		return rt.Installed{}, fmt.Errorf("extract Golden Gate engine: %w", err)
+	}
+	srcDir := unwrapSingleSubdir(stageDir)
+	meta, err := readEngineMeta(srcDir)
+	if err != nil {
+		meta = engineManifestJSON{Schema: 1, ID: pinnedEngineTag, Kind: RuntimeKind}
+	}
+	if missing, ok := hasAllEngineFiles(srcDir); !ok {
+		return rt.Installed{}, fmt.Errorf("downloaded Golden Gate engine is missing %s", missing)
+	}
+	dstDir := filepath.Join(cfg.RuntimesDir(), RuntimeKind, meta.ID)
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return rt.Installed{}, err
+	}
+	if err := mirrorTree(srcDir, dstDir); err != nil {
+		return rt.Installed{}, err
+	}
+	return writeEngineManifest(ctx, dstDir, meta)
+}
+
+func unwrapSingleSubdir(dir string) string {
+	if _, ok := hasAllEngineFiles(dir); ok {
+		return dir
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return dir
+	}
+	var sub string
+	for _, e := range entries {
+		if !e.IsDir() {
+			return dir
+		}
+		if sub != "" {
+			return dir
+		}
+		sub = filepath.Join(dir, e.Name())
+	}
+	if sub != "" {
+		if _, ok := hasAllEngineFiles(sub); ok {
+			return sub
+		}
+	}
+	return dir
+}
+
+func writeEngineManifest(ctx context.Context, dstDir string, meta engineManifestJSON) (rt.Installed, error) {
 	qemuVer := probeQEMUVersion(ctx, filepath.Join(dstDir, "bin", "qemu-system-x86_64.exe"))
 	manifest := rt.Manifest{
 		SchemaVersion: 2,

@@ -47,19 +47,25 @@ func NewDriver(cfg func() config.Config, images ...driver.ConsoleFrameImages) *G
 }
 
 func (d *GoldenGateDriver) InvokeAction(ctx context.Context, _ string, action string, params map[string]any) (any, error) {
-	if action != "import_local_engine" {
+	cfg := d.config()
+	switch action {
+	case "import_local_engine":
+		srcDir, _ := params["dir"].(string)
+		if strings.TrimSpace(srcDir) == "" {
+			locals := DetectLocalEngines()
+			if len(locals) == 0 {
+				return nil, errors.New("no local Golden Gate engine found under Reims\\Engines")
+			}
+			srcDir = locals[0].Dir
+		}
+		return ImportLocalEngine(ctx, &cfg, srcDir)
+	case "install_engine":
+		onStep, _ := params["on_step"].(func(string))
+		onProgress, _ := params["on_progress"].(func(int64, int64))
+		return DownloadAndInstallEngine(ctx, &cfg, onStep, onProgress)
+	default:
 		return nil, fmt.Errorf("unsupported Golden Gate action %q", action)
 	}
-	cfg := d.config()
-	srcDir, _ := params["dir"].(string)
-	if strings.TrimSpace(srcDir) == "" {
-		locals := DetectLocalEngines()
-		if len(locals) == 0 {
-			return nil, errors.New("no local Golden Gate engine found under Reims\\Engines")
-		}
-		srcDir = locals[0].Dir
-	}
-	return ImportLocalEngine(ctx, &cfg, srcDir)
 }
 
 func (*GoldenGateDriver) ID() string { return DriverID }
@@ -126,10 +132,56 @@ func (d *GoldenGateDriver) SettingsSchema() *plugin.SettingsSchema {
 }
 
 func (d *GoldenGateDriver) CreateSchema() *plugin.SettingsSchema {
+	minCPUs, maxCPUs := float64(1), float64(64)
+	minDisk, maxDisk := float64(64), float64(2048)
 	return &plugin.SettingsSchema{
 		Scope: "vm",
-		Order: []string{"adopt_dir", "import_mode"},
+		Order: []string{"install_mode", "restore_ipsw", "disk_gib", "memory", "cpus", "resolution", "adopt_dir", "import_mode"},
 		Properties: map[string]plugin.SettingProperty{
+			"install_mode": {
+				Type:  "string",
+				Title: plugin.LocalizedText{ZhCN: "创建方式", EnUS: "Installation mode"},
+				Description: plugin.LocalizedText{
+					ZhCN: "从 macOS 27 IPSW 零基础构建全新虚拟机，或导入本机已有的 ReimsManager Golden Gate 虚拟机",
+					EnUS: "Build a fresh macOS 27 VM from an IPSW via Zero-Donor Recovery, or import an existing ReimsManager Golden Gate VM",
+				},
+				Enum: []string{"ipsw", "import"},
+				EnumLabels: []plugin.LocalizedText{
+					{ZhCN: "从 IPSW 全新构建", EnUS: "Fresh install from IPSW"},
+					{ZhCN: "导入已有虚拟机", EnUS: "Import ReimsManager VM"},
+				},
+				Default: "ipsw",
+			},
+			"restore_ipsw": {
+				Type:        "string",
+				Title:       plugin.LocalizedText{ZhCN: "IPSW 恢复镜像", EnUS: "Restore IPSW image"},
+				FilePattern: "*.ipsw",
+				Description: plugin.LocalizedText{
+					ZhCN: "选择 macOS 27.2.1 (26B131) .ipsw 镜像；若未安装 Golden Gate 引擎将自动下载",
+					EnUS: "Select a macOS 27.2.1 (26B131) .ipsw image; the Golden Gate engine will be downloaded automatically if missing",
+				},
+			},
+			"disk_gib": {
+				Type:  "integer",
+				Title: plugin.LocalizedText{ZhCN: "系统磁盘容量（GiB）", EnUS: "System disk size (GiB)"},
+				Description: plugin.LocalizedText{
+					ZhCN: "新建扁平 QCOW2 磁盘容量（推荐 100 GiB 以上）",
+					EnUS: "Flat QCOW2 disk size (100 GiB recommended)",
+				},
+				Default: 100, Minimum: &minDisk, Maximum: &maxDisk,
+			},
+			"memory": {
+				Type: "string", Title: plugin.LocalizedText{ZhCN: "虚拟机内存", EnUS: "VM memory"},
+				Default: "16G",
+			},
+			"cpus": {
+				Type: "integer", Title: plugin.LocalizedText{ZhCN: "CPU 核心数", EnUS: "CPU cores"},
+				Default: 8, Minimum: &minCPUs, Maximum: &maxCPUs,
+			},
+			"resolution": {
+				Type: "string", Title: plugin.LocalizedText{ZhCN: "显示分辨率", EnUS: "Display resolution"},
+				Default: "1920x1080",
+			},
 			"adopt_dir": {
 				Type:  "string",
 				Title: plugin.LocalizedText{ZhCN: "已有 ReimsManager Golden Gate 虚拟机目录", EnUS: "Existing ReimsManager Golden Gate VM folder"},

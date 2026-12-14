@@ -1,5 +1,5 @@
 import type { DriverSummary, InstallerKind, SettingProperty } from '../types'
-import { driverRunnerReady, GOLDEN_GATE_RUNTIME_KIND, isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
+import { driverRunnerReady, GOLDEN_GATE_DRIVER_ID, GOLDEN_GATE_RUNTIME_KIND, isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
 import { hostCapabilities, type HostPlatform } from './hostCapabilities'
 
 export function needsRuntimeSetup(host: HostPlatform, hasRuntime: boolean): boolean {
@@ -17,16 +17,21 @@ export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boole
 
 export function defaultGuestDriver(drivers: DriverSummary[], host: HostPlatform, installerKind?: InstallerKind): DriverSummary | undefined {
   const legacy = drivers.find((driver) => isMacOSDriver(driver.id))
-  if (installerKind === 'ipsw' && hostCapabilities(host).hosted_ipsw) {
-    return drivers.find((driver) => driver.builtin && driver.id === STAMBHA_DRIVER_ID && !!driver.create_schema?.properties?.restore_ipsw)
+  if (installerKind === 'ipsw') {
+    if (hostCapabilities(host).hosted_ipsw) {
+      const stambha = drivers.find((driver) => driver.builtin && driver.id === STAMBHA_DRIVER_ID && !!driver.create_schema?.properties?.restore_ipsw)
+      if (stambha) return stambha
+    }
+    const gg = drivers.find((driver) => driver.builtin && driver.id === GOLDEN_GATE_DRIVER_ID && !!driver.create_schema?.properties?.restore_ipsw)
+    if (gg) return gg
+    return drivers.find((driver) => !!restoreImageField(driver, host))
   }
-  if (installerKind === 'ipsw') return drivers.find((driver) => !!restoreImageField(driver, host))
   if (installerKind) return legacy
   return hostCapabilities(host).provider === 'apple_vz' ? drivers[0] : legacy ?? drivers[0]
 }
 
 export function restoreImageField(driver: DriverSummary, host: HostPlatform): string | undefined {
-  if (hostCapabilities(host).provider !== 'apple_vz') return undefined
+  if (hostCapabilities(host).provider !== 'apple_vz' && driver.id !== GOLDEN_GATE_DRIVER_ID) return undefined
   return Object.entries(driver.create_schema?.properties ?? {}).find(([, prop]) => hasRestoreImagePicker(driver, prop))?.[0]
 }
 
