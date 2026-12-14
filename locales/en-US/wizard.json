@@ -52,7 +52,11 @@
   "srcIPSWDownloadTitle": "Compatible restore image",
   "srcIPSWDownloadSub": "Download from Apple or use a saved restore image",
   "srcIPSWLocalTitle": "Local restore image",
-  "srcIPSWLocalSub": "Choose an .ipsw file on this Mac",
+  "srcIPSWLocalSub": "Choose an .ipsw file on this computer",
+  "srcIPSWDownloadTitleWin": "Download macOS 27 image",
+  "srcIPSWDownloadSubWin": "Download .ipsw from Apple or reuse a saved image",
+  "srcIPSWLocalTitleWin": "Local image (.ipsw)",
+  "srcIPSWLocalSubWin": "Choose a .ipsw file on this PC",
   "srcIPSWNone": "No compatible restore image is available",
   "srcInstallerTitle": "Installer image",
   "srcInstallerSub": "An .img or .dmg on this PC",
@@ -108,8 +112,9 @@
   "armInstallModeManualDesc": "Attach an existing Stambha boot directory or RAW boot image and a matching writable virtual disk.",
   "armRestoreSlowDiskWarn": "The data folder is not on a solid-state drive: keep this disk idle during restore, or the guest watchdog may interrupt the installation.",
   "ggRuntimeLabel": "Golden Gate engine (macOS 27)",
-  "ggRuntimeHelp": "x86-64 HAO engine for macOS 27 Golden Gate VMs (auto-detected from ReimsManager if present, or install cleanly here).",
+  "ggRuntimeHelp": "Optional x86-64 HAO engine for macOS 27 Golden Gate VMs (auto-detected from ReimsManager at launch, or click Install engine for a managed copy).",
   "ggRuntimeGet": "Get Golden Gate engine",
   "ggRuntimeInstall": "Install engine",
+  "ggRuntimeInstalledBadge": "Installed",
   "ggRuntimeBetaBadge": "Beta"
 }

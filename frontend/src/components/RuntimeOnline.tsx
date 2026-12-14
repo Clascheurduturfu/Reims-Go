@@ -113,6 +113,8 @@ export function GoldenGateRuntime({ locale, installed, task, onInstall, onCancel
         <div className="row-main">
           <div className="row-title">
             <h3>{tr('ggRuntimeLabel')}</h3>
+            {!ready && <span className="badge rg-p-badge">{tr('armRuntimeMissing')}</span>}
+            {ready && <span className="badge rg-p-badge badge-ok">{tr('ggRuntimeInstalledBadge')}</span>}
             <span className="badge rg-p-badge">{tr('ggRuntimeBetaBadge')}</span>
           </div>
           {running && task ? (

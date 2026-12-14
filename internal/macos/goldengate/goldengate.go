@@ -136,25 +136,25 @@ func (d *GoldenGateDriver) CreateSchema() *plugin.SettingsSchema {
 	minDisk, maxDisk := float64(64), float64(2048)
 	return &plugin.SettingsSchema{
 		Scope: "vm",
-		Order: []string{"install_mode", "restore_ipsw", "disk_gib", "memory", "cpus", "resolution", "adopt_dir", "import_mode"},
+		Order: []string{"install_mode", "restore_ipsw", "disk_gib", "memory", "cpus", "resolution", "adopt_dir", "adopt_disk", "import_mode"},
 		Properties: map[string]plugin.SettingProperty{
 			"install_mode": {
 				Type:  "string",
 				Title: plugin.LocalizedText{ZhCN: "创建方式", EnUS: "Installation mode"},
 				Description: plugin.LocalizedText{
-					ZhCN: "从 macOS 27 IPSW 零基础构建全新虚拟机，或导入本机已有的 ReimsManager Golden Gate 虚拟机",
-					EnUS: "Build a fresh macOS 27 VM from an IPSW via Zero-Donor Recovery, or import an existing ReimsManager Golden Gate VM",
+					ZhCN: "从 macOS 27 IPSW 全新构建，或导入已有 Golden Gate 虚拟机目录 / .qcow2 磁盘（macOS 27 仅支持 .ipsw 或已有磁盘导入）",
+					EnUS: "Build a fresh macOS 27 VM from a .ipsw image, or import an existing Golden Gate VM folder / .qcow2 disk",
 				},
 				Enum: []string{"ipsw", "import"},
 				EnumLabels: []plugin.LocalizedText{
-					{ZhCN: "从 IPSW 全新构建", EnUS: "Fresh install from IPSW"},
-					{ZhCN: "导入已有虚拟机", EnUS: "Import ReimsManager VM"},
+					{ZhCN: "从 IPSW 全新构建", EnUS: "Fresh install (.ipsw)"},
+					{ZhCN: "导入已有虚拟机 / 磁盘", EnUS: "Import existing VM / disk"},
 				},
 				Default: "ipsw",
 			},
 			"restore_ipsw": {
 				Type:        "string",
-				Title:       plugin.LocalizedText{ZhCN: "IPSW 恢复镜像", EnUS: "Restore IPSW image"},
+				Title:       plugin.LocalizedText{ZhCN: "macOS 27 .ipsw 镜像", EnUS: "macOS 27 image (.ipsw)"},
 				FilePattern: "*.ipsw",
 				Description: plugin.LocalizedText{
 					ZhCN: "选择 macOS 27.2.1 (26B131) .ipsw 镜像；若未安装 Golden Gate 引擎将自动下载",
@@ -184,10 +184,19 @@ func (d *GoldenGateDriver) CreateSchema() *plugin.SettingsSchema {
 			},
 			"adopt_dir": {
 				Type:  "string",
-				Title: plugin.LocalizedText{ZhCN: "已有 ReimsManager Golden Gate 虚拟机目录", EnUS: "Existing ReimsManager Golden Gate VM folder"},
+				Title: plugin.LocalizedText{ZhCN: "已有 Golden Gate 虚拟机目录", EnUS: "Existing Golden Gate VM folder"},
 				Description: plugin.LocalizedText{
-					ZhCN: "指向包含 state/config.json 的现有 Golden Gate 目录",
-					EnUS: "Point to an existing Golden Gate folder containing state/config.json",
+					ZhCN: "指向包含 state/config.json 或 OpenCore.img 的目录；也可留空并在下方直接选择 .qcow2 磁盘",
+					EnUS: "Point to a ReimsManager or Reims-Go VM folder, or leave blank and pick a .qcow2 disk below",
+				},
+			},
+			"adopt_disk": {
+				Type:        "string",
+				Title:       plugin.LocalizedText{ZhCN: "已有虚拟磁盘（.qcow2）", EnUS: "Existing VM disk (.qcow2)"},
+				FilePattern: "*.qcow2;*.raw;*.img",
+				Description: plugin.LocalizedText{
+					ZhCN: "可选：直接选择已有的 .qcow2 磁盘，将自动查找同目录或上级目录的 OpenCore 与 NVRAM",
+					EnUS: "Optional: pick an existing .qcow2 disk directly instead of the folder above (sibling OpenCore and NVRAM files are auto-detected)",
 				},
 			},
 			"import_mode": {

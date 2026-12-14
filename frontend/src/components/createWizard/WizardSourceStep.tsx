@@ -194,6 +194,7 @@ export const WizardSourceStep: React.FC<Props> = ({
                   usb_image: '*.raw;*.img;*.bin',
                 } : driverID === GOLDEN_GATE_DRIVER_ID ? {
                   adopt_dir: true,
+                  adopt_disk: '*.qcow2;*.raw;*.img',
                   tools_iso: '*.iso',
                 } : undefined}
                 filePicker={activeDriver.builtin ? {

@@ -86,7 +86,7 @@ export const CreateWizard: React.FC<Props> = ({
   const hiddenFields = armInstall === 'ipsw'
     ? ['boot_volume', 'usb_image', 'media_bus', 'raw_disk', 'stela_args']
     : armInstall === 'manual' ? ['restore_ipsw', 'development_restore']
-      : ggInstall === 'ipsw' ? ['adopt_dir', 'import_mode']
+      : ggInstall === 'ipsw' ? ['adopt_dir', 'adopt_disk', 'import_mode']
         : ggInstall === 'import' ? ['restore_ipsw', 'disk_gib', 'memory', 'cpus', 'resolution'] : []
   const rawRestoreField = activeDriver && restoreImageField(activeDriver, host)
   const restoreField = ggInstall === 'import' ? undefined : rawRestoreField

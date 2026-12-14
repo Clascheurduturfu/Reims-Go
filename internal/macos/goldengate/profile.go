@@ -76,11 +76,17 @@ func randomAppleMAC() (string, error) {
 func readAdoptedConfig(sourceDir string) (ggProfile, error) {
 	sourceDir = filepath.Clean(strings.TrimSpace(sourceDir))
 	if sourceDir == "" {
-		return ggProfile{}, errors.New("select an existing ReimsManager Golden Gate VM directory")
+		return ggProfile{}, errors.New("select an existing Golden Gate VM folder or .qcow2 disk")
 	}
 	cfgPath := filepath.Join(sourceDir, "state", "config.json")
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
+		if ggProf, ggErr := readAdoptedReimsGoProfile(sourceDir); ggErr == nil {
+			return ggProf, nil
+		}
+		if sibProf, sibErr := readAdoptedSiblingFiles(sourceDir, ""); sibErr == nil {
+			return sibProf, nil
+		}
 		return ggProfile{}, fmt.Errorf("read %s: %w", cfgPath, err)
 	}
 	var ext externalManagerConfig
@@ -90,7 +96,7 @@ func readAdoptedConfig(sourceDir string) (ggProfile, error) {
 	if ext.Schema != 1 {
 		return ggProfile{}, fmt.Errorf("unsupported ReimsManager config schema %d", ext.Schema)
 	}
-	profile := ggProfile{
+	profile := normalizeAdoptedProfile(ggProfile{
 		Adopted:         true,
 		SourceDir:       sourceDir,
 		BaseDisk:        ext.BaseDisk,
@@ -106,7 +112,11 @@ func readAdoptedConfig(sourceDir string) (ggProfile, error) {
 		Audio:           strings.TrimSpace(ext.Audio),
 		GPU:             "auto",
 		AMDUnifiedLayer: true,
-	}
+	}, sourceDir)
+	return profile, validateProfileMedia(profile)
+}
+
+func normalizeAdoptedProfile(profile ggProfile, sourceDir string) ggProfile {
 	if profile.CPUs < 1 {
 		profile.CPUs = 8
 	}
@@ -127,12 +137,121 @@ func readAdoptedConfig(sourceDir string) (ggProfile, error) {
 	if profile.Audio == "" {
 		profile.Audio = "dsound"
 	}
-	toolsCand := filepath.Join(sourceDir, "tools", "ReimsTools.iso")
-	if info, err := os.Stat(toolsCand); err == nil && info.Mode().IsRegular() {
-		profile.ToolsISO = toolsCand
+	if profile.GPU == "" {
+		profile.GPU = "auto"
 	}
-	profile.SMCOSK = readOSKFromLaunchScript(filepath.Join(sourceDir, "Start macOS 27.ps1"))
-	return profile, validateProfileMedia(profile)
+	profile.AMDUnifiedLayer = true
+	if profile.ToolsISO == "" {
+		toolsCand := filepath.Join(sourceDir, "tools", "ReimsTools.iso")
+		if info, err := os.Stat(toolsCand); err == nil && info.Mode().IsRegular() {
+			profile.ToolsISO = toolsCand
+		}
+	}
+	if profile.SMCOSK == "" {
+		profile.SMCOSK = readOSKFromLaunchScript(filepath.Join(sourceDir, "Start macOS 27.ps1"))
+	}
+	return profile
+}
+
+func readAdoptedReimsGoProfile(sourceDir string) (ggProfile, error) {
+	raw, err := os.ReadFile(filepath.Join(sourceDir, profileFile))
+	if err != nil {
+		return ggProfile{}, err
+	}
+	var p ggProfile
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return ggProfile{}, err
+	}
+	p.Adopted = true
+	p.SourceDir = sourceDir
+	p = normalizeAdoptedProfile(p, sourceDir)
+	return p, validateProfileMedia(p)
+}
+
+func firstRegularFile(cands ...string) string {
+	for _, c := range cands {
+		if c == "" {
+			continue
+		}
+		if info, err := os.Stat(c); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return c
+		}
+	}
+	return ""
+}
+
+func readAdoptedSiblingFiles(root, diskPath string) (ggProfile, error) {
+	oc := firstRegularFile(
+		filepath.Join(root, "OpenCore.img"),
+		filepath.Join(root, "opencore", "OpenCore.img"),
+		filepath.Join(root, "firmware", "OpenCore.img"),
+		filepath.Join(root, "firmware", "opencore-1.0.8", "OpenCore.img"),
+	)
+	fwVars := firstRegularFile(
+		filepath.Join(root, "OVMF_VARS.fd"),
+		filepath.Join(root, "firmware", "OVMF_VARS.fd"),
+		filepath.Join(root, "edk2-i386-vars.fd"),
+		filepath.Join(root, "firmware", "edk2-i386-vars.fd"),
+	)
+	fwCode := firstRegularFile(
+		filepath.Join(root, "OVMF_CODE.fd"),
+		filepath.Join(root, "firmware", "OVMF_CODE.fd"),
+		filepath.Join(root, "edk2-x86_64-code.fd"),
+		filepath.Join(root, "firmware", "edk2-x86_64-code.fd"),
+	)
+	if diskPath == "" {
+		diskPath = firstRegularFile(
+			filepath.Join(root, "current.qcow2"),
+			filepath.Join(root, "disks", "current.qcow2"),
+			filepath.Join(root, "base.qcow2"),
+			filepath.Join(root, "disks", "base.qcow2"),
+		)
+	}
+	if oc == "" || fwVars == "" || fwCode == "" || diskPath == "" {
+		return ggProfile{}, errors.New("missing Golden Gate VM files")
+	}
+	p := normalizeAdoptedProfile(ggProfile{
+		Adopted:      true,
+		SourceDir:    root,
+		ActiveDisk:   diskPath,
+		OpenCore:     oc,
+		FirmwareCode: fwCode,
+		FirmwareVars: fwVars,
+	}, root)
+	return p, validateProfileMedia(p)
+}
+
+func readAdoptedDisk(diskPath string) (ggProfile, error) {
+	diskPath = filepath.Clean(strings.TrimSpace(diskPath))
+	info, err := os.Stat(diskPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return ggProfile{}, fmt.Errorf("missing or invalid disk image: %s", diskPath)
+	}
+	parent := filepath.Dir(diskPath)
+	roots := []string{parent}
+	if grand := filepath.Dir(parent); grand != parent {
+		roots = append(roots, grand)
+	}
+	for _, root := range roots {
+		if _, err := os.Stat(filepath.Join(root, "state", "config.json")); err == nil {
+			p, err := readAdoptedConfig(root)
+			if err != nil {
+				return ggProfile{}, err
+			}
+			p.ActiveDisk = diskPath
+			p.BaseDisk = ""
+			return p, validateProfileMedia(p)
+		}
+		if p, err := readAdoptedReimsGoProfile(root); err == nil {
+			p.ActiveDisk = diskPath
+			p.BaseDisk = ""
+			return p, validateProfileMedia(p)
+		}
+		if p, err := readAdoptedSiblingFiles(root, diskPath); err == nil {
+			return p, nil
+		}
+	}
+	return ggProfile{}, fmt.Errorf("could not find OpenCore.img, OVMF firmware, or VM config next to %s — select a Golden Gate VM folder or pick a .qcow2 inside one", diskPath)
 }
 
 func readOSKFromLaunchScript(path string) string {
@@ -182,12 +301,14 @@ type parsedCreatePlan struct {
 func parseCreatePlan(options map[string]any) (parsedCreatePlan, error) {
 	adoptDir, _ := options["adopt_dir"].(string)
 	adoptDir = strings.TrimSpace(adoptDir)
+	adoptDisk, _ := options["adopt_disk"].(string)
+	adoptDisk = strings.TrimSpace(adoptDisk)
 	ipswPath, _ := options["restore_ipsw"].(string)
 	ipswPath = strings.TrimSpace(ipswPath)
 	rawMode, _ := options["install_mode"].(string)
 	mode := strings.ToLower(strings.TrimSpace(rawMode))
 	if mode == "" {
-		if ipswPath != "" || adoptDir == "" {
+		if ipswPath != "" || (adoptDir == "" && adoptDisk == "") {
 			mode = "ipsw"
 		} else {
 			mode = "import"
@@ -200,11 +321,15 @@ func parseCreatePlan(options map[string]any) (parsedCreatePlan, error) {
 	diskGiB := 100
 	var profile ggProfile
 	if mode == "import" {
-		if adoptDir == "" {
-			return parsedCreatePlan{}, errors.New("select an existing ReimsManager Golden Gate VM folder")
-		}
 		var err error
-		profile, err = readAdoptedConfig(adoptDir)
+		switch {
+		case adoptDisk != "":
+			profile, err = readAdoptedDisk(adoptDisk)
+		case adoptDir != "":
+			profile, err = readAdoptedConfig(adoptDir)
+		default:
+			return parsedCreatePlan{}, errors.New("select an existing Golden Gate VM folder or .qcow2 disk")
+		}
 		if err != nil {
 			return parsedCreatePlan{}, err
 		}

@@ -270,3 +270,27 @@ func TestRequestGoldenGateShutdownSendsPowerChord(t *testing.T) {
 		t.Fatalf("third command = %s, want modifier release", q.commands[2])
 	}
 }
+
+func TestParseCreatePlanAdoptDisk(t *testing.T) {
+	dir := t.TempDir()
+	disk := filepath.Join(dir, "current.qcow2")
+	oc := filepath.Join(dir, "OpenCore.img")
+	fwCode := filepath.Join(dir, "OVMF_CODE.fd")
+	fwVars := filepath.Join(dir, "OVMF_VARS.fd")
+	for _, p := range []string{disk, oc, fwCode, fwVars} {
+		if err := os.WriteFile(p, []byte("test"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := parseCreatePlan(map[string]any{
+		"install_mode": "import",
+		"adopt_disk":   disk,
+		"import_mode":  "link",
+	})
+	if err != nil {
+		t.Fatalf("parseCreatePlan(adopt_disk) failed: %v", err)
+	}
+	if plan.profile.ActiveDisk != disk || plan.profile.OpenCore != oc || plan.profile.ImportMode != "link" {
+		t.Fatalf("unexpected plan profile: %+v", plan.profile)
+	}
+}
