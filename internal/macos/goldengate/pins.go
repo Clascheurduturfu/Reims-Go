@@ -72,6 +72,11 @@ var (
 		URL:    "https://github.com/astral-sh/python-build-standalone/releases/download/20260924/cpython-3.12.14%2B20260924-x86_64-apple-darwin-install_only.tar.gz",
 		SHA256: "0d6a4a299908123f00bc844df737603f047ff9eba14fda6cad83f3cf3cb3a2af",
 	}
+	pinnedAMDUnifiedLayer = pinnedAsset{
+		Name:   "reims-amd-unified-layer-win-x64.zip",
+		URL:    "https://github.com/Clascheurduturfu/Reims-Go/releases/download/gg-amd-layer-v1/reims-amd-unified-layer-win-x64.zip",
+		SHA256: "2d82428ffbeb48ae7f2fab5197f906ad8f91cbf48df7bc0d93df2b74b0625af4",
+	}
 )
 
 var pinnedMirrorPackages = []pinnedAsset{

@@ -1,8 +1,10 @@
 package goldengate
 
 import (
+	"archive/zip"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,9 +121,51 @@ func findRustcExecutable() string {
 	return ""
 }
 
+func findLocalReimsManagerAMDLayerDLL(sourceVMDir string) string {
+	var cands []string
+	if strings.TrimSpace(sourceVMDir) != "" {
+		cands = append(cands, filepath.Join(sourceVMDir, "tools", "vulkan-layer", "reims_amd_unified_layer.dll"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if matches, err := filepath.Glob(filepath.Join(home, "Documents", "Reims", "Virtual Machines", "*", "tools", "vulkan-layer", "reims_amd_unified_layer.dll")); err == nil {
+			cands = append(cands, matches...)
+		}
+	}
+	for _, cand := range cands {
+		if info, err := os.Stat(cand); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return cand
+		}
+	}
+	return ""
+}
+
+func extractZipFileTo(zipPath, memberName, dstPath string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if !strings.EqualFold(filepath.Base(f.Name), memberName) {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		data, readErr := io.ReadAll(rc)
+		closeErr := rc.Close()
+		if readErr != nil || closeErr != nil {
+			return fmt.Errorf("read %s from zip: %w", memberName, readErr)
+		}
+		return atomicfile.Write(dstPath, data, 0o644)
+	}
+	return fmt.Errorf("%s not found in %s", memberName, zipPath)
+}
+
 // ensureAMDUnifiedLayer stages VkLayer_reims_amd_unified.json and its DLL in
-// <dataRoot>/tools/goldengate/vulkan-layer/, copying from sourceVMDir or
-// compiling from embedded Rust source with rustc if missing.
+// <dataRoot>/tools/goldengate/vulkan-layer/, copying from sourceVMDir / ReimsManager,
+// downloading the prebuilt SHA-256-verified Win64 layer archive, or compiling with rustc.
 func ensureAMDUnifiedLayer(ctx context.Context, cfg *config.Config, sourceVMDir string) (string, error) {
 	if cfg == nil || strings.TrimSpace(cfg.DataRoot) == "" {
 		return "", nil
@@ -142,18 +186,22 @@ func ensureAMDUnifiedLayer(ctx context.Context, cfg *config.Config, sourceVMDir 
 	if info, err := os.Stat(dllPath); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
 		return layerDir, nil
 	}
-	if strings.TrimSpace(sourceVMDir) != "" {
-		cand := filepath.Join(sourceVMDir, "tools", "vulkan-layer", "reims_amd_unified_layer.dll")
-		if info, err := os.Stat(cand); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			if err := copyRegularFile(cand, dllPath); err != nil {
-				return "", err
-			}
+	if cand := findLocalReimsManagerAMDLayerDLL(sourceVMDir); cand != "" {
+		if err := copyRegularFile(cand, dllPath); err == nil {
 			return layerDir, nil
 		}
 	}
+	var dlErr error
+	if zipPath, err := ensurePinnedFile(ctx, newDownloadClient(), filepath.Join(cfg.XDGDataDir(), "goldengate", "cache"), pinnedAMDUnifiedLayer, nil); err != nil {
+		dlErr = err
+	} else if err := extractZipFileTo(zipPath, "reims_amd_unified_layer.dll", dllPath); err != nil {
+		dlErr = err
+	} else {
+		return layerDir, nil
+	}
 	rustc := findRustcExecutable()
 	if rustc == "" {
-		return "", fmt.Errorf("reims_amd_unified_layer.dll is missing in %s and rustc is not installed", layerDir)
+		return "", fmt.Errorf("reims_amd_unified_layer.dll unavailable (%v) and rustc is not installed", dlErr)
 	}
 	cmd := exec.CommandContext(ctx, rustc, "--edition", "2021", "-O", "--crate-type", "cdylib", srcPath, "-o", dllPath)
 	host.HideConsole(cmd)

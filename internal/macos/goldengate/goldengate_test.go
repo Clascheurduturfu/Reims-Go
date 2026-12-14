@@ -1,8 +1,14 @@
 package goldengate
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -292,5 +298,51 @@ func TestParseCreatePlanAdoptDisk(t *testing.T) {
 	}
 	if plan.profile.ActiveDisk != disk || plan.profile.OpenCore != oc || plan.profile.ImportMode != "link" {
 		t.Fatalf("unexpected plan profile: %+v", plan.profile)
+	}
+}
+
+func TestEnsureAMDUnifiedLayerDownloadsWithoutRustc(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("PATH", "")
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("reims_amd_unified_layer.dll")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDLL := []byte("MZ-amd-unified-test")
+	if _, err := w.Write(wantDLL); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := buf.Bytes()
+	sum := sha256.Sum256(zipBytes)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(zipBytes)
+	}))
+	defer srv.Close()
+
+	orig := pinnedAMDUnifiedLayer
+	pinnedAMDUnifiedLayer = pinnedAsset{
+		Name:   "reims-amd-unified-layer-win-x64.zip",
+		URL:    srv.URL + "/reims-amd-unified-layer-win-x64.zip",
+		SHA256: hex.EncodeToString(sum[:]),
+	}
+	defer func() { pinnedAMDUnifiedLayer = orig }()
+
+	cfg := config.Config{DataRoot: tmp}
+	layerDir, err := ensureAMDUnifiedLayer(context.Background(), &cfg, "")
+	if err != nil {
+		t.Fatalf("ensureAMDUnifiedLayer without rustc failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(layerDir, "reims_amd_unified_layer.dll"))
+	if err != nil || !bytes.Equal(got, wantDLL) {
+		t.Fatalf("extracted DLL mismatch: err=%v len=%d", err, len(got))
 	}
 }

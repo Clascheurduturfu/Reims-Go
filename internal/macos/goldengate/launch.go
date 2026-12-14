@@ -234,9 +234,12 @@ func (d *GoldenGateDriver) Start(ctx context.Context, req driver.StartRequest) (
 		if p.AMDUnifiedLayer && strings.EqualFold(gpuSel.TargetVendor, "1002") {
 			layerDir, layerErr := ensureAMDUnifiedLayer(ctx, &cfg, p.SourceDir)
 			if layerErr != nil {
-				return layerErr
+				if stdout != nil {
+					fmt.Fprintf(stdout, "Warning: AMD unified Vulkan layer unavailable (%v); continuing without unified-memory layer\n", layerErr)
+				}
+			} else {
+				gpuSel.LayerDir = layerDir
 			}
-			gpuSel.LayerDir = layerDir
 		}
 		qemuExe := filepath.Join(eng.Dir, "bin", "qemu-system-x86_64.exe")
 		binDir := filepath.Dir(qemuExe)
