@@ -39,11 +39,12 @@ test('a host-provided external driver can create without a portable runtime', ()
 
 test('Windows exposes only the managed drivers with their matching runtime', () => {
   const arm = { id: 'builtin.driver.stambha', runtime_kind: 'stambha-hosted', builtin: true }
-  const drivers = [legacy, arm]
-  assert.deepEqual(eligibleGuestDrivers(drivers, false, true), [arm])
+  const gg = { id: 'builtin.driver.golden-gate', runtime_kind: 'golden-gate', builtin: true }
+  const drivers = [legacy, arm, gg]
+  assert.deepEqual(eligibleGuestDrivers(drivers, false, true, undefined, false), [arm, gg])
   assert.equal(defaultGuestDriver([arm], win), arm)
-  assert.deepEqual(eligibleGuestDrivers(drivers, true, false), [legacy])
-  assert.deepEqual(eligibleGuestDrivers(drivers, true, true), drivers)
+  assert.deepEqual(eligibleGuestDrivers(drivers, true, false, undefined, true), [legacy, gg])
+  assert.deepEqual(eligibleGuestDrivers(drivers, true, true, undefined, true), drivers)
 })
 
 test('cached IPSW routes only to the trusted native restore driver', () => {

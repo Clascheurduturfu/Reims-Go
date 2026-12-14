@@ -19,7 +19,7 @@ import { api } from '../wails'
 import { AppleSLAConfirmDialog } from './AppleSLAConfirmDialog'
 import { WizardSourceStep } from './createWizard/WizardSourceStep'
 import { WizardSummaryStep } from './createWizard/WizardSummaryStep'
-import { buildCreatePayload, buildSubmitRequests, defaultCreateOpts, SUMMARY_STEP, type WizardDraft, WizardSourceMode } from './createWizard/wizardDefaults'
+import { buildCreatePayload, buildSubmitRequests, defaultCreateOpts, defaultDriverVMName, SUMMARY_STEP, type WizardDraft, WizardSourceMode } from './createWizard/wizardDefaults'
 
 /** Reopen the wizard where the user left it (e.g. after a failed create). */
 export type { WizardDraft }
@@ -344,7 +344,10 @@ export const CreateWizard: React.FC<Props> = ({
                 restorePath={restorePath} driverOpts={driverOpts} driverCreating={driverCreating}
                 tasks={tasks} draft={draft} opts={opts} releases={releases} releasesErr={releasesErr}
                 needGB={needGB} armImageTask={armImageTask} isCached={isCached} activeRelease={activeRelease}
-                onSelectDriver={(id) => { setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setRestorePath(''); setStep(1); setErr('') }}
+                onSelectDriver={(id) => {
+                  setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setRestorePath(''); setStep(1); setErr('')
+                  if (!touchedRef.current.has('name')) setOpts((o) => ({ ...o, name: defaultDriverVMName(id) }))
+                }}
                 armMode={armInstall} hiddenFields={hiddenFields}
                 onArmMode={(mode) => { setArmMode(mode); setErr('') }}
                 onDriverOpts={setDriverOpts} onRestorePath={updateRestorePath} onCancelTask={onCancelTask}

@@ -3,7 +3,7 @@ import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
 import { describeRuntimeStatus, runtimePackages } from '../lib/runtimeStatus'
-import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
+import { GOLDEN_GATE_RUNTIME_KIND, hasGoldenGateRuntime, hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
 import { taskDetail } from '../lib/tasks'
 import { InstalledRuntime, Locale, RemoteRuntime, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
@@ -32,6 +32,7 @@ export function formatQemuVersion(raw?: string): string {
 }
 
 const armRelease = 'https://github.com/Nwflower/Reims-Go/releases/tag/arm-preview-v0.2.16-arm.1'
+const ggRelease = 'https://github.com/tqmane/reims-golden-gate/releases'
 
 interface ArmProps {
   locale: Locale
@@ -85,6 +86,50 @@ export function ArmRuntime({ locale, installed, onImport, importing, onError, de
           </div>
         )
       })}
+    </section>
+  )
+}
+
+interface GoldenGateProps {
+  locale: Locale
+  installed: InstalledRuntime[]
+  onError: (title: string, error: unknown) => void
+  deleteControl?: (ref: string) => React.ReactNode
+}
+
+export function GoldenGateRuntime({ locale, installed, onError, deleteControl }: GoldenGateProps) {
+  const tr = (key: I18nKey) => t(locale, key)
+  const packages = installed.filter((rt) => rt.kind === GOLDEN_GATE_RUNTIME_KIND && !rt.bundled_with)
+  const ready = hasGoldenGateRuntime(packages)
+  const getRuntime = () => api.OpenURL(ggRelease).catch((e) => onError(tr('failGeneric'), e))
+  return (
+    <section className="list runtime-card runtime-arm" aria-label={tr('ggRuntimeLabel')}>
+      <div className="row runtime-heading">
+        <span className="runtime-arch-icon" aria-hidden="true"><Cpu size={19} /></span>
+        <div className="row-main">
+          <div className="row-title">
+            <h3>{tr('ggRuntimeLabel')}</h3>
+            <span className="badge rg-p-badge">{tr('ggRuntimeBetaBadge')}</span>
+          </div>
+          {!ready && <div className="row-sub">{tr('ggRuntimeHelp')}</div>}
+        </div>
+        {!ready && (
+          <div className="row-right">
+            <Button variant="ghost" icon={<ExternalLink size={14} aria-hidden="true" />} onClick={getRuntime}>
+              {tr('ggRuntimeGet')}
+            </Button>
+          </div>
+        )}
+      </div>
+      {packages.map((rt) => (
+        <div className="row" key={rt.commit}>
+          <div className="row-main">
+            <div className="row-title" title={rt.commit}>{rt.manifest.name || rt.commit}</div>
+            {rt.manifest.qemu_version && <div className="row-sub">{formatQemuVersion(rt.manifest.qemu_version)}</div>}
+          </div>
+          {deleteControl && <div className="row-right">{deleteControl(GOLDEN_GATE_RUNTIME_KIND + '/' + rt.commit)}</div>}
+        </div>
+      ))}
     </section>
   )
 }

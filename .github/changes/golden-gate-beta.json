@@ -1,0 +1,7 @@
+{
+  "authors": ["Clascheurduturfu"],
+  "en": "Added experimental `golden-gate` macOS 27 (x86-64 / HAO) VM support with ReimsManager engine auto-detection, Copy/Overlay/Link VM import, scoped AMD unified Vulkan layer handling, and graceful LoginWindow shutdown",
+  "group": "new",
+  "order": 20,
+  "zh": "新增实验性 macOS 27 Golden Gate（x86-64 / HAO）虚拟机支持，支持自动识别本地 ReimsManager 引擎、复制合并/叠加/直连三种导入方式、隔离 AMD 统一内存 Vulkan 层以及优雅关闭登录窗口"
+}

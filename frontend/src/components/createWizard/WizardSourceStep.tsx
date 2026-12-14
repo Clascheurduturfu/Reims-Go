@@ -1,6 +1,6 @@
 import React, { Suspense, lazy } from 'react'
 import { I18nKey, locText, parseAppError, t } from '../../i18n'
-import { STAMBHA_DRIVER_ID } from '../../lib/endpoints'
+import { GOLDEN_GATE_DRIVER_ID, STAMBHA_DRIVER_ID } from '../../lib/endpoints'
 import { hasRestoreImagePicker } from '../../lib/guestDrivers'
 import { ActiveInstallerMatch, taskInstallerPhase } from '../../lib/tasks'
 import type { CreateOpts, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
@@ -183,6 +183,7 @@ export const WizardSourceStep: React.FC<Props> = ({
                 locale={locale}
                 schema={activeDriver.create_schema}
                 values={driverOpts}
+                hideGroupHeader={driverID === GOLDEN_GATE_DRIVER_ID}
                 disabled={driverCreating}
                 hideFields={restoreField ? [restoreField] : hiddenFields}
                 onChange={onDriverOpts}
@@ -191,6 +192,9 @@ export const WizardSourceStep: React.FC<Props> = ({
                   boot_volume: true,
                   raw_disk: '*.qcow2;*.raw;*.img',
                   usb_image: '*.raw;*.img;*.bin',
+                } : driverID === GOLDEN_GATE_DRIVER_ID ? {
+                  adopt_dir: true,
+                  tools_iso: '*.iso',
                 } : undefined}
                 filePicker={activeDriver.builtin ? {
                   supports: (prop) => hasRestoreImagePicker(activeDriver, prop),

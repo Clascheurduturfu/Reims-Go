@@ -1,15 +1,16 @@
 import type { DriverSummary, InstallerKind, SettingProperty } from '../types'
-import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
+import { driverRunnerReady, GOLDEN_GATE_RUNTIME_KIND, isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
 import { hostCapabilities, type HostPlatform } from './hostCapabilities'
 
 export function needsRuntimeSetup(host: HostPlatform, hasRuntime: boolean): boolean {
   return hostCapabilities(host).windows_runtime && !hasRuntime
 }
 
-export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boolean, hasStambha = false, host?: HostPlatform): DriverSummary[] {
+export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boolean, hasStambha = false, host?: HostPlatform, hasGoldenGate = false): DriverSummary[] {
   return drivers.filter((driver) => {
     if (host && !driverRunnerReady(driver.id, host)) return false
     if (driver.runtime_kind === STAMBHA_RUNTIME_KIND) return hasStambha
+    if (driver.runtime_kind === GOLDEN_GATE_RUNTIME_KIND) return hasGoldenGate || (driver.builtin === true && (!host || hostCapabilities(host).windows_runtime))
     return driver.runtime_kind === 'external' || hasRuntime
   })
 }

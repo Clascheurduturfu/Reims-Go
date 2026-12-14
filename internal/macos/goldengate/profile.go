@@ -1,0 +1,519 @@
+package goldengate
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
+)
+
+var (
+	reVMName   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
+	reRes      = regexp.MustCompile(`^\d{3,4}x\d{3,4}$`)
+	reMACAddr  = regexp.MustCompile(`^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
+	reScriptOK = regexp.MustCompile(`isa-applesmc,osk=([^\s"'\x60]+)`)
+)
+
+type ggProfile struct {
+	Adopted         bool   `json:"adopted,omitempty"`
+	ImportMode      string `json:"import_mode,omitempty"`
+	OverlayMode     bool   `json:"overlay_mode,omitempty"`
+	SourceDir       string `json:"source_dir,omitempty"`
+	BaseDisk        string `json:"base_disk,omitempty"`
+	ActiveDisk      string `json:"active_disk"`
+	OpenCore        string `json:"opencore"`
+	FirmwareCode    string `json:"firmware_code"`
+	FirmwareVars    string `json:"firmware_vars"`
+	ToolsISO        string `json:"tools_iso,omitempty"`
+	CPUs            int    `json:"cpus"`
+	MemoryMiB       int    `json:"memory_mib"`
+	Resolution      string `json:"resolution"`
+	CPUModel        string `json:"cpu_model"`
+	MAC             string `json:"mac"`
+	Audio           string `json:"audio,omitempty"`
+	GPU             string `json:"gpu,omitempty"`
+	AMDUnifiedLayer bool   `json:"amd_unified_layer"`
+	SMCOSK          string `json:"smc_osk,omitempty"`
+	LastSSHPort     int    `json:"last_ssh_port,omitempty"`
+}
+
+type externalManagerConfig struct {
+	Schema       int    `json:"schema"`
+	CPUs         int    `json:"cpus"`
+	MemoryMiB    int    `json:"memory_mib"`
+	Resolution   string `json:"resolution"`
+	CPU          string `json:"cpu"`
+	MAC          string `json:"mac"`
+	BaseDisk     string `json:"base_disk"`
+	ActiveDisk   string `json:"active_disk"`
+	OpenCore     string `json:"opencore"`
+	FirmwareCode string `json:"firmware_code"`
+	FirmwareVars string `json:"firmware_vars"`
+	Audio        string `json:"audio"`
+}
+
+func randomAppleMAC() (string, error) {
+	var b [3]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("3c:22:fb:%02x:%02x:%02x", b[0], b[1], b[2]), nil
+}
+
+func readAdoptedConfig(sourceDir string) (ggProfile, error) {
+	sourceDir = filepath.Clean(strings.TrimSpace(sourceDir))
+	if sourceDir == "" {
+		return ggProfile{}, errors.New("select an existing ReimsManager Golden Gate VM directory")
+	}
+	cfgPath := filepath.Join(sourceDir, "state", "config.json")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return ggProfile{}, fmt.Errorf("read %s: %w", cfgPath, err)
+	}
+	var ext externalManagerConfig
+	if err := json.Unmarshal(raw, &ext); err != nil {
+		return ggProfile{}, fmt.Errorf("parse %s: %w", cfgPath, err)
+	}
+	if ext.Schema != 1 {
+		return ggProfile{}, fmt.Errorf("unsupported ReimsManager config schema %d", ext.Schema)
+	}
+	profile := ggProfile{
+		Adopted:         true,
+		SourceDir:       sourceDir,
+		BaseDisk:        ext.BaseDisk,
+		ActiveDisk:      ext.ActiveDisk,
+		OpenCore:        ext.OpenCore,
+		FirmwareCode:    ext.FirmwareCode,
+		FirmwareVars:    ext.FirmwareVars,
+		CPUs:            ext.CPUs,
+		MemoryMiB:       ext.MemoryMiB,
+		Resolution:      strings.TrimSpace(ext.Resolution),
+		CPUModel:        strings.TrimSpace(ext.CPU),
+		MAC:             strings.TrimSpace(ext.MAC),
+		Audio:           strings.TrimSpace(ext.Audio),
+		GPU:             "auto",
+		AMDUnifiedLayer: true,
+	}
+	if profile.CPUs < 1 {
+		profile.CPUs = 8
+	}
+	if profile.MemoryMiB < 8192 {
+		profile.MemoryMiB = 8192
+	}
+	if !reRes.MatchString(profile.Resolution) {
+		profile.Resolution = "1920x1080"
+	}
+	if profile.CPUModel == "" {
+		profile.CPUModel = staticCPUModel
+	}
+	if !reMACAddr.MatchString(profile.MAC) {
+		if mac, err := randomAppleMAC(); err == nil {
+			profile.MAC = mac
+		}
+	}
+	if profile.Audio == "" {
+		profile.Audio = "dsound"
+	}
+	toolsCand := filepath.Join(sourceDir, "tools", "ReimsTools.iso")
+	if info, err := os.Stat(toolsCand); err == nil && info.Mode().IsRegular() {
+		profile.ToolsISO = toolsCand
+	}
+	profile.SMCOSK = readOSKFromLaunchScript(filepath.Join(sourceDir, "Start macOS 27.ps1"))
+	return profile, validateProfileMedia(profile)
+}
+
+func readOSKFromLaunchScript(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	if m := reScriptOK.FindSubmatch(raw); len(m) == 2 {
+		return string(m[1])
+	}
+	return ""
+}
+
+func validateProfileMedia(p ggProfile) error {
+	for _, item := range []struct {
+		label, path string
+	}{
+		{"active disk", p.ActiveDisk},
+		{"OpenCore image", p.OpenCore},
+		{"OVMF firmware code", p.FirmwareCode},
+		{"OVMF NVRAM vars", p.FirmwareVars},
+	} {
+		if strings.TrimSpace(item.path) == "" {
+			return fmt.Errorf("missing %s path", item.label)
+		}
+		info, err := os.Stat(item.path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("missing or invalid %s: %s", item.label, item.path)
+		}
+	}
+	if strings.TrimSpace(p.ToolsISO) != "" {
+		info, err := os.Stat(p.ToolsISO)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("missing or invalid tools ISO: %s", p.ToolsISO)
+		}
+	}
+	return nil
+}
+
+func parseCreateOptions(options map[string]any) (ggProfile, error) {
+	adoptDir, _ := options["adopt_dir"].(string)
+	adoptDir = strings.TrimSpace(adoptDir)
+	if adoptDir == "" {
+		return ggProfile{}, errors.New("adopt_dir is required in Phase 1 (point to an existing ReimsManager Golden Gate VM folder)")
+	}
+	profile, err := readAdoptedConfig(adoptDir)
+	if err != nil {
+		return ggProfile{}, err
+	}
+	profile.ImportMode = "copy"
+	if mode, ok := options["import_mode"].(string); ok && strings.TrimSpace(mode) != "" {
+		switch strings.ToLower(strings.TrimSpace(mode)) {
+		case "copy", "overlay", "link":
+			profile.ImportMode = strings.ToLower(strings.TrimSpace(mode))
+		default:
+			return ggProfile{}, fmt.Errorf("invalid import_mode %q (want copy, overlay, or link)", mode)
+		}
+	} else if v, ok := options["overlay_mode"].(bool); ok {
+		if v {
+			profile.ImportMode = "overlay"
+		} else {
+			profile.ImportMode = "link"
+		}
+	}
+	profile.OverlayMode = profile.ImportMode == "overlay"
+	if memStr, ok := options["memory"].(string); ok && strings.TrimSpace(memStr) != "" {
+		gb, okGB := reims.ParseSizeGB(memStr)
+		if !okGB || gb < 8 || gb > 256 {
+			return ggProfile{}, errors.New("Golden Gate requires 8–256 GB of VM memory")
+		}
+		profile.MemoryMiB = int(gb * 1024)
+	}
+	if cpus, ok := asInt(options["cpus"]); ok && cpus > 0 {
+		if cpus < 1 || cpus > 64 {
+			return ggProfile{}, errors.New("Golden Gate supports 1–64 CPU cores")
+		}
+		profile.CPUs = cpus
+	}
+	if res, ok := options["resolution"].(string); ok && strings.TrimSpace(res) != "" {
+		res = strings.TrimSpace(res)
+		if !reRes.MatchString(res) {
+			return ggProfile{}, fmt.Errorf("invalid display resolution %q (expected WIDTHxHEIGHT)", res)
+		}
+		profile.Resolution = res
+	}
+	if gpu, ok := options["gpu"].(string); ok && strings.TrimSpace(gpu) != "" {
+		if err := validateGPUSelector(gpu); err != nil {
+			return ggProfile{}, err
+		}
+		profile.GPU = strings.TrimSpace(gpu)
+	}
+	if unified, ok := options["amd_unified_layer"].(bool); ok {
+		profile.AMDUnifiedLayer = unified
+	}
+	if tools, ok := options["tools_iso"].(string); ok && strings.TrimSpace(tools) != "" {
+		profile.ToolsISO = strings.TrimSpace(tools)
+	}
+	if osk, ok := options["smc_osk"].(string); ok && strings.TrimSpace(osk) != "" {
+		profile.SMCOSK = strings.TrimSpace(osk)
+	}
+	if profile.SMCOSK == "" {
+		profile.SMCOSK = strings.TrimSpace(os.Getenv("REIMS_GG_SMC_OSK"))
+	}
+	return profile, validateProfileMedia(profile)
+}
+
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+// prepareDevOverlay creates a CoW overlay referencing source current.qcow2 plus
+// isolated copies of OpenCore.img and OVMF_VARS.fd inside <vmDir>/dev-test/.
+func prepareDevOverlay(ctx context.Context, cfg *config.Config, vmDir string, profile *ggProfile) error {
+	eng, err := ResolveRuntime(cfg)
+	if err != nil {
+		return err
+	}
+	qemuImg := filepath.Join(eng.Dir, "bin", "qemu-img.exe")
+	ovDir := filepath.Join(vmDir, "dev-test")
+	if err := os.MkdirAll(ovDir, 0o755); err != nil {
+		return err
+	}
+	dstDisk := filepath.Join(ovDir, "dev-test.qcow2")
+	cmd := exec.CommandContext(ctx, qemuImg, "create", "-f", "qcow2", "-F", "qcow2", "-b", profile.ActiveDisk, dstDisk)
+	host.HideConsole(cmd)
+	cmd.Env = rt.BuildChildEnv(cfg, eng)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("create CoW overlay %s: %w (%s)", dstDisk, err, strings.TrimSpace(string(out)))
+	}
+	dstOC := filepath.Join(ovDir, "OpenCore.img")
+	if err := copyRegularFile(profile.OpenCore, dstOC); err != nil {
+		return fmt.Errorf("copy OpenCore.img: %w", err)
+	}
+	dstVars := filepath.Join(ovDir, "OVMF_VARS.fd")
+	if err := copyRegularFile(profile.FirmwareVars, dstVars); err != nil {
+		return fmt.Errorf("copy OVMF_VARS.fd: %w", err)
+	}
+	profile.ActiveDisk = dstDisk
+	profile.OpenCore = dstOC
+	profile.FirmwareVars = dstVars
+	return nil
+}
+
+// prepareCopiedVM flattens and copies the VM disk, OpenCore, firmware, and optional
+// tools ISO into vmDir so reims-go owns a standalone, zero-backing-layer VM.
+func prepareCopiedVM(ctx context.Context, cfg *config.Config, vmDir string, profile *ggProfile) error {
+	if err := checkExternalRuntimeStopped(profile.SourceDir); err != nil {
+		return err
+	}
+	eng, err := ResolveRuntime(cfg)
+	if err != nil {
+		return err
+	}
+	qemuImg := filepath.Join(eng.Dir, "bin", "qemu-img.exe")
+	disksDir := filepath.Join(vmDir, "disks")
+	fwDir := filepath.Join(vmDir, "firmware")
+	toolsDir := filepath.Join(vmDir, "tools")
+	for _, d := range []string{disksDir, fwDir, toolsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	dstDisk := filepath.Join(disksDir, "current.qcow2")
+	cmd := exec.CommandContext(ctx, qemuImg, "convert", "-O", "qcow2", profile.ActiveDisk, dstDisk)
+	host.HideConsole(cmd)
+	cmd.Env = rt.BuildChildEnv(cfg, eng)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("copy/flatten disk %s: %w (%s)", profile.ActiveDisk, err, strings.TrimSpace(string(out)))
+	}
+	dstOC := filepath.Join(fwDir, "OpenCore.img")
+	if err := copyRegularFile(profile.OpenCore, dstOC); err != nil {
+		return fmt.Errorf("copy OpenCore.img: %w", err)
+	}
+	dstCode := filepath.Join(fwDir, "OVMF_CODE.fd")
+	if err := copyRegularFile(profile.FirmwareCode, dstCode); err != nil {
+		return fmt.Errorf("copy OVMF_CODE.fd: %w", err)
+	}
+	dstVars := filepath.Join(fwDir, "OVMF_VARS.fd")
+	if err := copyRegularFile(profile.FirmwareVars, dstVars); err != nil {
+		return fmt.Errorf("copy OVMF_VARS.fd: %w", err)
+	}
+	if strings.TrimSpace(profile.ToolsISO) != "" {
+		dstISO := filepath.Join(toolsDir, "ReimsTools.iso")
+		if err := copyRegularFile(profile.ToolsISO, dstISO); err != nil {
+			return fmt.Errorf("copy tools ISO: %w", err)
+		}
+		profile.ToolsISO = dstISO
+	}
+	profile.Adopted = false
+	profile.OverlayMode = false
+	profile.BaseDisk = ""
+	profile.SourceDir = ""
+	profile.ActiveDisk = dstDisk
+	profile.OpenCore = dstOC
+	profile.FirmwareCode = dstCode
+	profile.FirmwareVars = dstVars
+	return nil
+}
+
+func readGGProfile(dir string) (ggProfile, error) {
+	var p ggProfile
+	raw, err := os.ReadFile(filepath.Join(dir, profileFile))
+	if err != nil {
+		return p, err
+	}
+	err = json.Unmarshal(raw, &p)
+	return p, err
+}
+
+func (d *GoldenGateDriver) ValidateCreate(ctx context.Context, req driver.CreateRequest) []driver.ValidationIssue {
+	if _, err := d.directory(req.Name); err != nil {
+		return []driver.ValidationIssue{{Field: "name", Message: err.Error()}}
+	}
+	if req.Dir != "" {
+		return []driver.ValidationIssue{{Field: "dir", Message: "Golden Gate stores its VM profile inside the data root"}}
+	}
+	if _, err := parseCreateOptions(req.Options); err != nil {
+		return []driver.ValidationIssue{{Field: "adopt_dir", Message: err.Error()}}
+	}
+	_ = ctx
+	return nil
+}
+
+func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest, stdout, _ io.Writer) error {
+	if issues := d.ValidateCreate(ctx, req); len(issues) > 0 {
+		return errors.New(issues[0].Message)
+	}
+	profile, err := parseCreateOptions(req.Options)
+	if err != nil {
+		return err
+	}
+	dir, err := d.directory(req.Name)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	release, err := lockGGDir(dir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if _, err := os.Lstat(filepath.Join(dir, profileFile)); err == nil {
+		return fmt.Errorf("Golden Gate VM %q already exists", req.Name)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	cfg := d.config()
+	switch profile.ImportMode {
+	case "overlay":
+		if err := prepareDevOverlay(ctx, &cfg, dir, &profile); err != nil {
+			return err
+		}
+	case "copy":
+		if err := prepareCopiedVM(ctx, &cfg, dir, &profile); err != nil {
+			return err
+		}
+	}
+	if err := driver.WriteOwnerDriver(dir, d.ID()); err != nil {
+		return err
+	}
+	if err := driver.WriteVMRecord(dir, profileFile, profile); err != nil {
+		_ = os.Remove(filepath.Join(dir, driver.OwnerMarkerFile))
+		return err
+	}
+	if stdout != nil {
+		fmt.Fprintf(stdout, "Created %s\n", req.Name)
+	}
+	return nil
+}
+
+func (d *GoldenGateDriver) updatedProfile(dir string, changes map[string]any) (ggProfile, error) {
+	p, err := readGGProfile(dir)
+	if err != nil {
+		return p, err
+	}
+	for k, v := range changes {
+		switch k {
+		case "memory":
+			s, _ := v.(string)
+			gb, ok := reims.ParseSizeGB(s)
+			if !ok || gb < 8 || gb > 256 {
+				return p, errors.New("Golden Gate requires 8–256 GB of VM memory")
+			}
+			p.MemoryMiB = int(gb * 1024)
+		case "cpus":
+			c, ok := asInt(v)
+			if !ok || c < 1 || c > 64 {
+				return p, errors.New("Golden Gate supports 1–64 CPU cores")
+			}
+			p.CPUs = c
+		case "resolution":
+			s, _ := v.(string)
+			s = strings.TrimSpace(s)
+			if !reRes.MatchString(s) {
+				return p, fmt.Errorf("invalid display resolution %q", s)
+			}
+			p.Resolution = s
+		case "gpu":
+			s, _ := v.(string)
+			if err := validateGPUSelector(s); err != nil {
+				return p, err
+			}
+			p.GPU = strings.TrimSpace(s)
+		case "amd_unified_layer":
+			b, ok := v.(bool)
+			if !ok {
+				return p, errors.New("amd_unified_layer must be a boolean")
+			}
+			p.AMDUnifiedLayer = b
+		case "tools_iso":
+			s, _ := v.(string)
+			p.ToolsISO = strings.TrimSpace(s)
+		default:
+			return p, fmt.Errorf("setting %q cannot be changed on this Golden Gate VM", k)
+		}
+	}
+	return p, validateProfileMedia(p)
+}
+
+func (d *GoldenGateDriver) ValidateSet(ctx context.Context, req driver.SetRequest) []driver.ValidationIssue {
+	info, err := d.Show(ctx, req.Name)
+	if err == nil && info.State != "stopped" {
+		err = errors.New("stop the Golden Gate VM before editing its settings")
+	}
+	if err == nil {
+		_, err = d.updatedProfile(info.Directory, req.Changes)
+	}
+	if err != nil {
+		return []driver.ValidationIssue{{Field: "settings", Message: err.Error()}}
+	}
+	return nil
+}
+
+func (d *GoldenGateDriver) Set(_ context.Context, req driver.SetRequest, _, _ io.Writer) error {
+	return d.withVM(req.Name, func(dir string, proc ggProcess) error {
+		if proc.PID != 0 {
+			return errors.New("stop the Golden Gate VM before editing its settings")
+		}
+		updated, err := d.updatedProfile(dir, req.Changes)
+		if err != nil {
+			return err
+		}
+		return driver.WriteVMRecord(dir, profileFile, updated)
+	})
+}
+
+// Delete removes only reims-go's registration directory for adopted VMs;
+// source files inside SourceDir (disks, OpenCore.img, OVMF_VARS.fd) are never deleted.
+func (d *GoldenGateDriver) Delete(_ context.Context, name string, _ bool, _, _ io.Writer) error {
+	var vmDir string
+	err := d.withVM(name, func(dir string, proc ggProcess) error {
+		if proc.PID != 0 {
+			return errors.New("stop the Golden Gate VM before deleting it")
+		}
+		vmDir = dir
+		if err := os.RemoveAll(filepath.Join(dir, "dev-test")); err != nil {
+			return err
+		}
+		for _, f := range []string{profileFile, processFile, driver.OwnerMarkerFile, "qemu.log", "serial.log", "qmp.sock"} {
+			if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if vmDir != "" {
+		_ = os.RemoveAll(vmDir)
+	}
+	return nil
+}
