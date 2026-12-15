@@ -24,7 +24,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 func allocateFreeLocalPort() (int, error) {
@@ -58,24 +57,6 @@ func ggSocketPath(vmDir string, cfg config.Config) (string, error) {
 		}
 	}
 	return "", errors.New("no local folder has a short enough path for the Golden Gate QMP socket")
-}
-
-func ensureStagedToolsISO(cfg *config.Config) (string, error) {
-	if cfg == nil || strings.TrimSpace(cfg.DataRoot) == "" {
-		return "", nil
-	}
-	dir := filepath.Join(cfg.DataRoot, "tools", "goldengate")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	dst := filepath.Join(dir, "ReimsTools.iso")
-	if info, err := os.Stat(dst); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(reimsToolsISO)) {
-		return dst, nil
-	}
-	if err := atomicfile.Write(dst, reimsToolsISO, 0o644); err != nil {
-		return "", err
-	}
-	return dst, nil
 }
 
 func qemuOptPath(p string) string {
@@ -225,11 +206,6 @@ func (d *GoldenGateDriver) Start(ctx context.Context, req driver.StartRequest) (
 			return fmt.Errorf("allocate SSH host port: %w", err)
 		}
 		toolsISO := strings.TrimSpace(p.ToolsISO)
-		if toolsISO == "" {
-			if staged, stageErr := ensureStagedToolsISO(&cfg); stageErr == nil {
-				toolsISO = staged
-			}
-		}
 		gpuSel := resolveGPUSelection(rep, p.GPU)
 		if p.AMDUnifiedLayer && strings.EqualFold(gpuSel.TargetVendor, "1002") {
 			layerDir, layerErr := ensureAMDUnifiedLayer(ctx, &cfg, p.SourceDir)

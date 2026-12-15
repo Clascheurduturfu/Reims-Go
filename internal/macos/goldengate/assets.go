@@ -8,9 +8,6 @@ var amdLayerSource []byte
 //go:embed assets/VkLayer_reims_amd_unified.json
 var amdLayerManifest []byte
 
-//go:embed assets/ReimsTools.iso
-var reimsToolsISO []byte
-
 //go:embed assets/guest_assemble_driver.py
 var guestAssembleDriverPy []byte
 

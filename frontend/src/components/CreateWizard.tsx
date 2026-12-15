@@ -28,6 +28,7 @@ interface Props {
   locale: Locale
   host: HostReport
   drivers: DriverSummary[]
+  existingVMNames?: string[]
   fixedModeSupported?: boolean
   captureSupported?: boolean
   initialDriverID?: string
@@ -43,7 +44,7 @@ interface Props {
 
 /** Keep the ARM network draft separate from manual media and other drivers' options. */
 export const CreateWizard: React.FC<Props> = ({
-  locale, host, drivers, fixedModeSupported = false, captureSupported = false,
+  locale, host, drivers, existingVMNames = [], fixedModeSupported = false, captureSupported = false,
   initialDriverID, tasks = [], draft, autoInstallers = [],
   onCancelTask, onClose, onDriverCreated, onSubmit,
 }) => {
@@ -93,7 +94,7 @@ export const CreateWizard: React.FC<Props> = ({
   const updateRestorePath = useCallback((path: string) => setRestorePath(path), [])
 
   const [opts, setOpts] = useState<CreateOpts>(() =>
-    defaultCreateOpts({ host, locale, driverID, fixedModeSupported, captureSupported, draft }),
+    defaultCreateOpts({ host, locale, driverID, existingNames: existingVMNames, fixedModeSupported, captureSupported, draft }),
   )
   const [manualResolutionPicked, setManualResolutionPicked] = useState(() =>
     initialWizardManualResolution(draft?.opts ? { ...draft, opts: draft.opts } : null),
@@ -339,7 +340,11 @@ export const CreateWizard: React.FC<Props> = ({
           {err && <div className="notice notice-error" role="alert">{err}</div>}
           {restoreTask && (
             <div role="status" className="hstack">
-              <span>{taskTitle(locale, restoreTask)}</span>
+              <span>
+                {taskTitle(locale, restoreTask)}
+                {restoreTask.percent >= 0 ? ` (${Math.floor(restoreTask.percent)}%)` : ''}
+                {restoreTask.step ? ` — ${restoreTask.step}` : ''}
+              </span>
               <progress aria-label={taskTitle(locale, restoreTask)} max={100} value={restoreTask.percent >= 0 ? restoreTask.percent : undefined} />
             </div>
           )}
@@ -354,7 +359,7 @@ export const CreateWizard: React.FC<Props> = ({
                 needGB={needGB} armImageTask={armImageTask} isCached={isCached} activeRelease={activeRelease}
                 onSelectDriver={(id) => {
                   setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setRestorePath(''); setStep(1); setErr('')
-                  if (!touchedRef.current.has('name')) setOpts((o) => ({ ...o, name: defaultDriverVMName(id) }))
+                  if (!touchedRef.current.has('name')) setOpts((o) => ({ ...o, name: defaultDriverVMName(id, existingVMNames) }))
                 }}
                 armMode={armInstall} hiddenFields={hiddenFields}
                 onArmMode={(mode) => { setArmMode(mode); setErr('') }}

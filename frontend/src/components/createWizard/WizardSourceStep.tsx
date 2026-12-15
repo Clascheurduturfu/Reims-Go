@@ -185,7 +185,7 @@ export const WizardSourceStep: React.FC<Props> = ({
                 values={driverOpts}
                 hideGroupHeader={driverID === GOLDEN_GATE_DRIVER_ID}
                 disabled={driverCreating}
-                hideFields={restoreField ? [restoreField] : hiddenFields}
+                hideFields={restoreField ? [...hiddenFields, restoreField] : hiddenFields}
                 onChange={onDriverOpts}
                 pathFields={driverID === STAMBHA_DRIVER_ID ? {
                   restore_ipsw: '*.ipsw',

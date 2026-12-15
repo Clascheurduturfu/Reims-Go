@@ -38,6 +38,8 @@ type ipswBridgeServer struct {
 	activeCh   chan struct{}
 	uploadOnce sync.Once
 	uploadCh   chan struct{}
+	failOnce   sync.Once
+	failCh     chan string
 }
 
 func startIPSWBridgeServer(
@@ -62,6 +64,7 @@ func startIPSWBridgeServer(
 		onProgress: onProgress,
 		activeCh:   make(chan struct{}),
 		uploadCh:   make(chan struct{}),
+		failCh:     make(chan string, 1),
 	}
 	b.srv = &http.Server{
 		Handler:           http.HandlerFunc(b.serveHTTP),
@@ -101,8 +104,16 @@ func (b *ipswBridgeServer) handlePost(w http.ResponseWriter, r *http.Request) {
 	case "/progress":
 		b.activeOnce.Do(func() { close(b.activeCh) })
 		var payload bridgeProgressPayload
-		if json.Unmarshal(body, &payload) == nil && b.onProgress != nil {
-			b.onProgress(payload.Pct, payload.Message)
+		if json.Unmarshal(body, &payload) == nil {
+			if payload.Pct < 0 {
+				msg := strings.TrimSpace(payload.Message)
+				if msg == "" {
+					msg = "guest IPSW builder failed"
+				}
+				b.failOnce.Do(func() { b.failCh <- msg })
+			} else if b.onProgress != nil {
+				b.onProgress(payload.Pct, payload.Message)
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK\n"))

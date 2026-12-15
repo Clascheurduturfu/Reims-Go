@@ -56,25 +56,35 @@ function wizardFileName(p?: string): string {
   return (p ?? '').split(/[\\/]/).pop() || (p ?? '')
 }
 
-export function defaultDriverVMName(driverID: string): string {
-  if (driverID === STAMBHA_DRIVER_ID) return 'macos-arm64'
-  if (driverID === GOLDEN_GATE_DRIVER_ID) return 'macos-golden-gate'
-  return 'macos-tahoe'
+export function defaultDriverVMName(driverID: string, existingNames?: readonly string[]): string {
+  const base = driverID === STAMBHA_DRIVER_ID
+    ? 'macos-arm64'
+    : driverID === GOLDEN_GATE_DRIVER_ID
+      ? 'macos-golden-gate'
+      : 'macos-tahoe'
+  if (!existingNames?.length) return base
+  const taken = new Set(existingNames.map((n) => n.trim().toLowerCase()))
+  if (!taken.has(base)) return base
+  for (let i = 2; ; i++) {
+    const candidate = `${base}-${i}`
+    if (!taken.has(candidate)) return candidate
+  }
 }
 
 export function defaultCreateOpts(params: {
   host: HostReport
   locale: Locale
   driverID: string
+  existingNames?: readonly string[]
   fixedModeSupported: boolean
   captureSupported: boolean
   draft?: WizardDraft | null
 }): CreateOpts {
-  const { host, locale, driverID, fixedModeSupported, captureSupported, draft } = params
+  const { host, locale, driverID, existingNames, fixedModeSupported, captureSupported, draft } = params
   if (draft?.opts) return draft.opts
   const defaultGraphics = host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga'
   return {
-    name: draft?.name ?? defaultDriverVMName(driverID),
+    name: draft?.name ?? defaultDriverVMName(driverID, existingNames),
     dir: '',
     // Offline installs default to network off to keep recovery clean; users can customize in Step 2.
     source_mode: 'offline',

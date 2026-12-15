@@ -124,6 +124,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             locale={locale}
             host={state.host}
             drivers={wizardDrivers}
+            existingVMNames={(state.vms ?? []).map((v) => v.name)}
             fixedModeSupported={fixedModeSupported}
             captureSupported={state.runtime_capture_supported}
             initialDriverID={!state.active_runtime ? (hasStambhaRuntime(state.runtimes) ? STAMBHA_DRIVER_ID : hasGoldenGateRuntime(state.runtimes) ? GOLDEN_GATE_DRIVER_ID : undefined) : undefined}

@@ -263,11 +263,23 @@ func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeS
 	return errors.New("Recovery Terminal did not contact host HTTP bridge after 3 attempts")
 }
 
+const ggMinBuildFreeGB = 45.0
+
+func checkIPSWBuildDiskSpace(freeGB float64) error {
+	if freeGB > 0 && freeGB < ggMinBuildFreeGB {
+		return fmt.Errorf("macOS 27 Golden Gate IPSW build requires at least %.0f GB of free disk space in the data folder (%.1f GB available)", ggMinBuildFreeGB, freeGB)
+	}
+	return nil
+}
+
 func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile *ggProfile, ipswPath string, diskGiB int, stdout io.Writer) error {
 	logf := func(format string, args ...any) {
 		if stdout != nil {
 			_, _ = fmt.Fprintf(stdout, format+"\n", args...)
 		}
+	}
+	if err := checkIPSWBuildDiskSpace(host.Inspect(vmDir).FreeDiskGB); err != nil {
+		return err
 	}
 	ipswAbs, err := filepath.Abs(ipswPath)
 	if err != nil {
@@ -278,9 +290,9 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 	}
 	eng, err := ResolveRuntime(&cfg)
 	if err != nil {
-		logf("Installing Golden Gate engine (%s)...", pinnedEngineTag)
+		logf("[5%%] Installing Golden Gate engine (%s)...", pinnedEngineTag)
 		eng, err = DownloadAndInstallEngine(ctx, &cfg, func(msg string) {
-			logf("%s", msg)
+			logf("[8%%] %s", msg)
 		}, nil)
 		if err != nil {
 			return err
@@ -295,19 +307,19 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 	cacheDir := filepath.Join(cfg.XDGDataDir(), "goldengate", "cache")
 	client := newDownloadClient()
 
-	logf("Downloading and verifying GoldenGateKit (%s)...", pinnedEngineTag)
+	logf("[12%%] Downloading and verifying GoldenGateKit (%s)...", pinnedEngineTag)
 	kitTgz, err := ensurePinnedFile(ctx, client, cacheDir, pinnedKit, nil)
 	if err != nil {
 		return err
 	}
 
 	routes := map[string]string{
-		"/source.ipsw":           ipswAbs,
-		"/sha256/" + pinnedIPSWSHA: ipswAbs,
+		"/source.ipsw":                ipswAbs,
+		"/sha256/" + pinnedIPSWSHA:    ipswAbs,
 		"/GoldenGateKit-macos.tar.gz": kitTgz,
 	}
-	for _, pkg := range pinnedMirrorPackages {
-		logf("Caching %s...", pkg.Name)
+	for i, pkg := range pinnedMirrorPackages {
+		logf("[%d%%] Caching %s...", 14+(i*6)/max(len(pinnedMirrorPackages), 1), pkg.Name)
 		p, err := ensurePinnedFile(ctx, client, cacheDir, pkg, nil)
 		if err != nil {
 			return err
@@ -326,7 +338,7 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 	}
 	defer os.RemoveAll(workDir)
 
-	recImg, err := prepareRecoveryBootImage(ctx, cacheDir, workDir, func(msg string) { logf("%s", msg) })
+	recImg, err := prepareRecoveryBootImage(ctx, cacheDir, workDir, func(msg string) { logf("[22%%] %s", msg) })
 	if err != nil {
 		return err
 	}
@@ -339,12 +351,12 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		}
 	}
 	outDisk := filepath.Join(disksDir, "current.qcow2")
-	logf("Creating %d GiB flat system disk...", diskGiB)
+	logf("[25%%] Creating %d GiB flat system disk...", diskGiB)
 	if err := runQEMUImg(ctx, &cfg, eng, qemuImg, "create", "-f", "qcow2", outDisk, fmt.Sprintf("%dG", diskGiB)); err != nil {
 		return err
 	}
 	workDisk := filepath.Join(workDir, "gg-work.qcow2")
-	if err := runQEMUImg(ctx, &cfg, eng, qemuImg, "create", "-f", "qcow2", workDisk, "90G"); err != nil {
+	if err := runQEMUImg(ctx, &cfg, eng, qemuImg, "create", "-f", "qcow2", workDisk, "91500M"); err != nil {
 		return err
 	}
 	recVars := filepath.Join(workDir, "rec-vars.fd")
@@ -409,7 +421,7 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		"-qmp", fmt.Sprintf("tcp:127.0.0.1:%d,server=on,wait=off", qmpPort),
 	}
 
-	logf("Booting Zero-Donor macOS Recovery builder...")
+	logf("[28%%] Booting Zero-Donor macOS Recovery builder...")
 	qCtx, qCancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer qCancel()
 	cmd := exec.CommandContext(qCtx, qemuExe, qemuArgs...)
@@ -471,6 +483,8 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 
 	select {
 	case <-srv.uploadCh:
+	case failMsg := <-srv.failCh:
+		return fmt.Errorf("Golden Gate Recovery builder failed: %s", failMsg)
 	case err := <-procExited:
 		return fmt.Errorf("Recovery QEMU exited before uploading OpenCore bundle: %w", err)
 	case <-qCtx.Done():
@@ -482,7 +496,7 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		_ = connShutdown.Close()
 	}
 
-	logf("Building OpenCore EFI boot image...")
+	logf("[94%%] Building OpenCore EFI boot image...")
 	ocBundleDir := filepath.Join(workDir, "oc-bundle")
 	if err := unpackTarGz(uploadTgz, ocBundleDir); err != nil {
 		return fmt.Errorf("unpack uploaded OpenCore bundle: %w", err)
@@ -513,11 +527,6 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 	profile.OpenCore = ocImg
 	profile.FirmwareCode = dstCode
 	profile.FirmwareVars = dstVars
-	if strings.TrimSpace(profile.ToolsISO) == "" {
-		if iso, isoErr := ensureStagedToolsISO(&cfg); isoErr == nil && iso != "" {
-			profile.ToolsISO = iso
-		}
-	}
-	logf("Golden Gate VM build complete.")
+	logf("[100%%] Golden Gate VM build complete.")
 	return nil
 }
