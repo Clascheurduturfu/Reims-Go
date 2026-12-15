@@ -263,19 +263,39 @@ func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeS
 	return errors.New("Recovery Terminal did not contact host HTTP bridge after 3 attempts")
 }
 
-const ggMinBuildFreeGB = 45.0
+const ggMinBuildFreeGB = 85.0
 
 func checkIPSWBuildDiskSpace(freeGB float64) error {
 	if freeGB > 0 && freeGB < ggMinBuildFreeGB {
-		return fmt.Errorf("macOS 27 Golden Gate IPSW build requires at least %.0f GB of free disk space in the data folder (%.1f GB available)", ggMinBuildFreeGB, freeGB)
+		return fmt.Errorf("macOS 27 Golden Gate IPSW build requires at least %.0f GB of free disk space in the target folder (%.1f GB available)", ggMinBuildFreeGB, freeGB)
 	}
 	return nil
 }
 
-func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile *ggProfile, ipswPath string, diskGiB int, stdout io.Writer) error {
+func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile *ggProfile, ipswPath string, diskGiB int, stdout io.Writer) (buildErr error) {
+	var buildLog *os.File
+	if strings.TrimSpace(cfg.DataRoot) != "" {
+		logDir := filepath.Join(cfg.DataRoot, "logs")
+		if os.MkdirAll(logDir, 0o755) == nil {
+			logPath := filepath.Join(logDir, "goldengate-"+filepath.Base(vmDir)+"-build.log")
+			if f, err := os.Create(logPath); err == nil {
+				buildLog = f
+				defer func() {
+					if buildErr != nil {
+						_, _ = fmt.Fprintf(buildLog, "%s ERROR: %v\n", time.Now().Format(time.RFC3339), buildErr)
+					}
+					_ = buildLog.Close()
+				}()
+			}
+		}
+	}
 	logf := func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		if buildLog != nil {
+			_, _ = fmt.Fprintf(buildLog, "%s %s\n", time.Now().Format(time.RFC3339), line)
+		}
 		if stdout != nil {
-			_, _ = fmt.Fprintf(stdout, format+"\n", args...)
+			_, _ = fmt.Fprintln(stdout, line)
 		}
 	}
 	if err := checkIPSWBuildDiskSpace(host.Inspect(vmDir).FreeDiskGB); err != nil {

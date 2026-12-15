@@ -105,11 +105,11 @@ func TestBuildRecoveryAndFinalGoldenGatePlist(t *testing.T) {
 }
 
 func TestCheckIPSWBuildDiskSpace(t *testing.T) {
-	if err := checkIPSWBuildDiskSpace(12.5); err == nil {
+	if err := checkIPSWBuildDiskSpace(60); err == nil {
 		t.Fatal("expected error when free space is below minimum")
 	}
-	if err := checkIPSWBuildDiskSpace(60); err != nil {
-		t.Fatalf("unexpected error for 60 GB free: %v", err)
+	if err := checkIPSWBuildDiskSpace(95); err != nil {
+		t.Fatalf("unexpected error for 95 GB free: %v", err)
 	}
 	if err := checkIPSWBuildDiskSpace(0); err != nil {
 		t.Fatalf("unknown free space (0) should not fail: %v", err)

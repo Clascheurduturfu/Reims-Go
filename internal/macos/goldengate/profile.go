@@ -580,6 +580,17 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	var storageDir string
+	var isCustomStorage bool
+	createdOK := false
+	defer func() {
+		if !createdOK && plan.mode == "ipsw" {
+			_ = os.RemoveAll(dir)
+			if isCustomStorage && storageDir != "" {
+				_ = os.RemoveAll(storageDir)
+			}
+		}
+	}()
 	release, err := lockGGDir(dir)
 	if err != nil {
 		return err
@@ -591,22 +602,13 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 		return err
 	}
 	cfg := d.config()
-	storageDir, isCustomStorage, err := resolveStorageDir(dir, plan.storageDir, req.Name)
+	storageDir, isCustomStorage, err = resolveStorageDir(dir, plan.storageDir, req.Name)
 	if err != nil {
 		return err
 	}
 	if err := errIfStorageOverlap(storageDir, profile.SourceDir); err != nil {
 		return err
 	}
-	createdOK := false
-	defer func() {
-		if !createdOK && plan.mode == "ipsw" {
-			_ = os.RemoveAll(dir)
-			if isCustomStorage {
-				_ = os.RemoveAll(storageDir)
-			}
-		}
-	}()
 	switch profile.ImportMode {
 	case "ipsw":
 		if err := runIPSWBuild(ctx, cfg, storageDir, &profile, plan.ipswPath, plan.diskGiB, stdout); err != nil {
