@@ -32,6 +32,7 @@ type ggProfile struct {
 	ImportMode      string `json:"import_mode,omitempty"`
 	OverlayMode     bool   `json:"overlay_mode,omitempty"`
 	SourceDir       string `json:"source_dir,omitempty"`
+	StorageDir      string `json:"storage_dir,omitempty"`
 	BaseDisk        string `json:"base_disk,omitempty"`
 	ActiveDisk      string `json:"active_disk"`
 	OpenCore        string `json:"opencore"`
@@ -292,10 +293,11 @@ func validateProfileMedia(p ggProfile) error {
 }
 
 type parsedCreatePlan struct {
-	mode     string // "ipsw" or "import"
-	ipswPath string
-	diskGiB  int
-	profile  ggProfile
+	mode       string // "ipsw" or "import"
+	ipswPath   string
+	storageDir string
+	diskGiB    int
+	profile    ggProfile
 }
 
 func parseCreatePlan(options map[string]any) (parsedCreatePlan, error) {
@@ -423,7 +425,12 @@ func parseCreatePlan(options map[string]any) (parsedCreatePlan, error) {
 			return parsedCreatePlan{}, err
 		}
 	}
-	return parsedCreatePlan{mode: mode, ipswPath: ipswPath, diskGiB: diskGiB, profile: profile}, nil
+	rawVMDir, _ := options["vm_dir"].(string)
+	storageRoot, err := validateStorageRoot(rawVMDir)
+	if err != nil {
+		return parsedCreatePlan{}, err
+	}
+	return parsedCreatePlan{mode: mode, ipswPath: ipswPath, storageDir: storageRoot, diskGiB: diskGiB, profile: profile}, nil
 }
 
 func asInt(v any) (int, bool) {
@@ -584,25 +591,38 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 		return err
 	}
 	cfg := d.config()
+	storageDir, isCustomStorage, err := resolveStorageDir(dir, plan.storageDir, req.Name)
+	if err != nil {
+		return err
+	}
+	if err := errIfStorageOverlap(storageDir, profile.SourceDir); err != nil {
+		return err
+	}
 	createdOK := false
 	defer func() {
 		if !createdOK && plan.mode == "ipsw" {
 			_ = os.RemoveAll(dir)
+			if isCustomStorage {
+				_ = os.RemoveAll(storageDir)
+			}
 		}
 	}()
 	switch profile.ImportMode {
 	case "ipsw":
-		if err := runIPSWBuild(ctx, cfg, dir, &profile, plan.ipswPath, plan.diskGiB, stdout); err != nil {
+		if err := runIPSWBuild(ctx, cfg, storageDir, &profile, plan.ipswPath, plan.diskGiB, stdout); err != nil {
 			return err
 		}
 	case "overlay":
-		if err := prepareDevOverlay(ctx, &cfg, dir, &profile); err != nil {
+		if err := prepareDevOverlay(ctx, &cfg, storageDir, &profile); err != nil {
 			return err
 		}
 	case "copy":
-		if err := prepareCopiedVM(ctx, &cfg, dir, &profile); err != nil {
+		if err := prepareCopiedVM(ctx, &cfg, storageDir, &profile); err != nil {
 			return err
 		}
+	}
+	if isCustomStorage && profile.ImportMode != "link" {
+		profile.StorageDir = storageDir
 	}
 	if err := driver.WriteOwnerDriver(dir, d.ID()); err != nil {
 		return err
@@ -698,11 +718,15 @@ func (d *GoldenGateDriver) Set(_ context.Context, req driver.SetRequest, _, _ io
 // source files inside SourceDir (disks, OpenCore.img, OVMF_VARS.fd) are never deleted.
 func (d *GoldenGateDriver) Delete(_ context.Context, name string, _ bool, _, _ io.Writer) error {
 	var vmDir string
+	var storedProfile ggProfile
 	err := d.withVM(name, func(dir string, proc ggProcess) error {
 		if proc.PID != 0 {
 			return errors.New("stop the Golden Gate VM before deleting it")
 		}
 		vmDir = dir
+		if p, pErr := readGGProfile(dir); pErr == nil {
+			storedProfile = p
+		}
 		if err := os.RemoveAll(filepath.Join(dir, "dev-test")); err != nil {
 			return err
 		}
@@ -716,6 +740,7 @@ func (d *GoldenGateDriver) Delete(_ context.Context, name string, _ bool, _, _ i
 	if err != nil {
 		return err
 	}
+	cleanupCustomStorageDir(storedProfile)
 	if vmDir != "" {
 		_ = os.RemoveAll(vmDir)
 	}

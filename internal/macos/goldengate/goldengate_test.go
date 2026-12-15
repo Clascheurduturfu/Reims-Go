@@ -346,3 +346,32 @@ func TestEnsureAMDUnifiedLayerDownloadsWithoutRustc(t *testing.T) {
 		t.Fatalf("extracted DLL mismatch: err=%v len=%d", err, len(got))
 	}
 }
+
+func TestResolveStorageDirSafety(t *testing.T) {
+	regDir := t.TempDir()
+	customRoot := t.TempDir()
+	got, isCustom, err := resolveStorageDir(regDir, customRoot, "gg-ssd")
+	if err != nil || !isCustom {
+		t.Fatalf("resolveStorageDir failed: got=%q custom=%v err=%v", got, isCustom, err)
+	}
+	want := filepath.Join(customRoot, "gg-ssd")
+	if got != want {
+		t.Fatalf("storageDir = %q, want %q", got, want)
+	}
+	if err := os.MkdirAll(filepath.Join(got, "disks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(got, "disks", "current.qcow2"), []byte("disk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := resolveStorageDir(regDir, customRoot, "gg-ssd"); err == nil {
+		t.Fatal("expected error when destination already contains disks/current.qcow2")
+	}
+	cleanupCustomStorageDir(ggProfile{StorageDir: got, ImportMode: "ipsw"})
+	if _, err := os.Stat(got); !os.IsNotExist(err) {
+		t.Fatalf("expected custom storage dir %q to be removed on cleanup", got)
+	}
+	if _, err := os.Stat(customRoot); err != nil {
+		t.Fatalf("parent customRoot should never be removed: %v", err)
+	}
+}

@@ -422,7 +422,7 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 	}
 
 	logf("[28%%] Booting Zero-Donor macOS Recovery builder...")
-	qCtx, qCancel := context.WithTimeout(ctx, 2*time.Hour)
+	qCtx, qCancel := context.WithTimeout(ctx, 4*time.Hour)
 	defer qCancel()
 	cmd := exec.CommandContext(qCtx, qemuExe, qemuArgs...)
 	host.HideConsole(cmd)

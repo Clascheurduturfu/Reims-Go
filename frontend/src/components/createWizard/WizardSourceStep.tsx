@@ -193,6 +193,7 @@ export const WizardSourceStep: React.FC<Props> = ({
                   raw_disk: '*.qcow2;*.raw;*.img',
                   usb_image: '*.raw;*.img;*.bin',
                 } : driverID === GOLDEN_GATE_DRIVER_ID ? {
+                  vm_dir: true,
                   adopt_dir: true,
                   adopt_disk: '*.qcow2;*.raw;*.img',
                   tools_iso: '*.iso',

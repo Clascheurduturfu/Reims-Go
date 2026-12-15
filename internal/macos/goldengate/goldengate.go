@@ -136,7 +136,7 @@ func (d *GoldenGateDriver) CreateSchema() *plugin.SettingsSchema {
 	minDisk, maxDisk := float64(64), float64(2048)
 	return &plugin.SettingsSchema{
 		Scope: "vm",
-		Order: []string{"install_mode", "restore_ipsw", "disk_gib", "memory", "cpus", "resolution", "adopt_dir", "adopt_disk", "import_mode"},
+		Order: []string{"install_mode", "restore_ipsw", "disk_gib", "vm_dir", "memory", "cpus", "resolution", "adopt_dir", "adopt_disk", "import_mode"},
 		Properties: map[string]plugin.SettingProperty{
 			"install_mode": {
 				Type:  "string",
@@ -169,6 +169,14 @@ func (d *GoldenGateDriver) CreateSchema() *plugin.SettingsSchema {
 					EnUS: "Flat QCOW2 disk size (100 GiB recommended)",
 				},
 				Default: 100, Minimum: &minDisk, Maximum: &maxDisk,
+			},
+			"vm_dir": {
+				Type:  "string",
+				Title: plugin.LocalizedText{ZhCN: "虚拟机存储目录（可选）", EnUS: "VM storage folder (optional)"},
+				Description: plugin.LocalizedText{
+					ZhCN: "可选：选择固态硬盘上的目录存放虚拟机磁盘和临时构建文件（将在其中创建以虚拟机命名的子目录）；留空则存放在默认数据目录",
+					EnUS: "Optional: choose a folder on a fast SSD (e.g. F:\\VMs) for the VM disk and build scratch; creates a subfolder named after the VM. Leave blank to use the default data folder.",
+				},
 			},
 			"memory": {
 				Type: "string", Title: plugin.LocalizedText{ZhCN: "虚拟机内存", EnUS: "VM memory"},

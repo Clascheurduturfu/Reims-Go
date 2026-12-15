@@ -212,7 +212,7 @@ def ensure_work_volume(work_serial: str, fallback_dir: Path) -> Path:
         return fallback_dir
     if mnt.is_dir():
         return mnt
-    emit_guest_progress(32, f'作業用 APFS ボリュームを準備しています (/dev/{dev})…')
+    emit_guest_progress(32, f'Preparing APFS work volume (/dev/{dev})…')
     run(['diskutil', 'eraseDisk', 'APFS', 'GGWORK', f'/dev/{dev}'])
     return mnt
 
@@ -741,7 +741,7 @@ def main() -> int:
     work = ensure_work_volume(args.work_serial, args.work) / 'build'
     resumed = args.resume and (work / 'gg-cache-images.txt').is_file() and (work / 'kit' / 'hao-patcher' / 'store' / 'artifacts' / 'qemu-reference-efi').is_dir()
     if resumed:
-        emit_guest_progress(62, '前回のビルド状態 (/Volumes/GGWORK/build) から再開しています…')
+        emit_guest_progress(62, 'Resuming build from /Volumes/GGWORK/build…')
         kit_dir = work / 'kit'
         pins = json.loads((kit_dir / 'pins.json').read_text(encoding='utf-8'))
         ipsw_bin_dir = work / 'ipsw-bin'
@@ -761,7 +761,7 @@ def main() -> int:
         tp = pins['third_party_downloads']
         ours = kit_dir / 'ours'
         if not (patcher_dir / 'store/ours/kernel_repair_efi').exists():
-            emit_guest_progress(63, 'Updated GoldenGateKit から kernel_repair_efi 等を展開しています…')
+            emit_guest_progress(63, 'Extracting kernel_repair_efi from GoldenGateKit…')
             kit_tgz = fetch(kit_url, work / 'GoldenGateKit-macos-upd.tar.gz')
             with tarfile.open(kit_tgz, 'r:gz') as tf:
                 want = [m for m in tf.getmembers() if any(k in m.name for k in ('ours/kernel_repair_', 'ours/commpage', 'reims-graphics'))]
@@ -826,7 +826,7 @@ def main() -> int:
             shutil.rmtree(work)
         work.mkdir(parents=True)
 
-        emit_guest_progress(35, 'GoldenGateKit を展開しています…')
+        emit_guest_progress(35, 'Extracting GoldenGateKit…')
         kit_tgz = fetch(kit_url, work / 'GoldenGateKit-macos.tar.gz')
         kit_dir = work / 'kit'
         kit_dir.mkdir()
@@ -850,7 +850,7 @@ def main() -> int:
         os.environ['PATH'] = f"{ipsw_bin_dir}:{os.environ.get('PATH', '')}"
 
         target_disk = find_disk_by_serial(args.target_serial)
-        emit_guest_progress(40, f'ターゲットディスク /dev/{target_disk} にインストール準備を開始します…')
+        emit_guest_progress(40, f'Preparing target disk /dev/{target_disk}…')
 
         patcher_dir = kit_dir / 'hao-patcher'
         inputs_common = patcher_dir / 'pipeline' / 'inputs' / 'common'
@@ -860,7 +860,7 @@ def main() -> int:
         weaken_py = patcher_dir / 'pipeline' / 'stages' / 'weaken-dylibs.py'
 
         # Download third-party pins via host mirror/cache and seal into store paths
-        emit_guest_progress(45, '依存パッケージと OpenCore / KDK を取得しています…')
+        emit_guest_progress(45, 'Fetching OpenCore, KDK, and support packages…')
         tp = pins['third_party_downloads']
         for item in [tp['opencore_1_0_5'], tp['ocbinarydata_hfsplus'], tp['virtualsmc_1_3_8'], tp['psp_2_0_5'],
                      tp['python_x86_64'], tp['python_arm64'], *tp['python_site_wheels']]:
@@ -922,7 +922,7 @@ def main() -> int:
         mirror_env['HAO_MIRROR'] = base_bridge
         py = sys.executable
 
-        emit_guest_progress(52, 'Golden Gate IPSW からシステムイメージを展開しています…')
+        emit_guest_progress(52, 'Unpacking Golden Gate IPSW system image…')
         gg_us_dir = patcher_dir / 'store' / 'artifacts' / 'golden-gate-userspace'
         ipsw_stream_script = patcher_dir / 'pipeline/unpack/ipsw-stream'
         ipsw_stream_txt = ipsw_stream_script.read_text(encoding='utf-8')
@@ -962,7 +962,7 @@ def main() -> int:
         gg_us_payload = (gg_us_dir / 'payload') if (gg_us_dir / 'payload' / 'filesystem.dmg').is_file() else gg_us_dir
         seal_local_lock_row(patcher_dir, inputs_golden, 'golden_gate_userspace', gg_us_payload)
 
-        emit_guest_progress(60, 'Darwin 27 カーネルと Tahoe x86_64 ドナーを抽出しています…')
+        emit_guest_progress(60, 'Extracting Darwin 27 kernel and Tahoe x86_64 donor…')
         mnt_sys = work / 'mnt-gg-sys'
         mnt_ros = work / 'mnt-gg-ros'
         mnt_sys.mkdir(exist_ok=True)
@@ -1120,7 +1120,7 @@ def main() -> int:
             r_rt = subprocess.run([py, '-I', str(patcher_dir / 'pipeline/lock.py'), 'path', str(inputs_golden), 'hao_runtime'], capture_output=True, text=True, cwd=patcher_dir)
             rt_done = (r_rt.returncode == 0)
         if rt_tool.is_file() and not rt_done:
-            emit_guest_progress(70, 'ARM64 (Hao) 変換スタブを生成しています…')
+            emit_guest_progress(70, 'Building ARM64 (HAO) translation runtime…')
             view = work / 'hao-root-view'
             if view.exists():
                 shutil.rmtree(view)
@@ -1182,7 +1182,7 @@ def main() -> int:
     finally:
         subprocess.run(['hdiutil', 'detach', str(mnt_sys)], check=False)
 
-    emit_guest_progress(76, 'アセンブリキットを構築し、ディスクへ書き込んでいます…')
+    emit_guest_progress(76, 'Assembling macOS 27 Golden Gate system disk…')
     if os.geteuid() == 0:
         subprocess.run(['chown', '-R', '0:0', str(kit_dir)], check=True)
     share_dir = work / 'share'
@@ -1223,7 +1223,7 @@ def main() -> int:
         '--no-cryptex-cache',
     ], cwd=patcher_dir, env=env_asm)
 
-    emit_guest_progress(90, 'ReimsGraphics Kext と ARM64 実行環境を書き込んでいます…')
+    emit_guest_progress(90, 'Installing ReimsGraphics kexts and ARM64 runtime…')
     upgrade_target_hao_runtime(target_disk, kit_dir)
     py_x64_tgz = patcher_dir / tp['python_x86_64']['relpath']
     install_arm64_tools_to_target(target_disk, kit_dir, py_x64_tgz, bridge_url=base_bridge)
@@ -1231,7 +1231,7 @@ def main() -> int:
     out_tar = work / 'gg-oc.tar.gz'
     export_bound_opencore(f'/dev/{target_disk}', kit_dir, out_tar)
 
-    emit_guest_progress(95, 'ホストへ OpenCore パックを転送しています…')
+    emit_guest_progress(95, 'Uploading OpenCore bundle to host…')
     req = urllib.request.Request(
         upload_url,
         data=out_tar.read_bytes(),
@@ -1241,7 +1241,7 @@ def main() -> int:
     with _urlopen_local(req, timeout=180) as resp:
         if resp.status not in (200, 201, 204):
             raise RuntimeError(f'Upload failed with HTTP {resp.status}')
-    emit_guest_progress(98, 'ディスク構築完了！')
+    emit_guest_progress(98, 'Disk assembly complete!')
     print('GG_GUEST_BUILD_COMPLETE', flush=True)
     return 0
 

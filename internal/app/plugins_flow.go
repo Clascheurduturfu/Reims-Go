@@ -718,7 +718,7 @@ func (a *App) restoreAppleVM(ctx context.Context, router *driver.Router, drv dri
 		a.emitVMLogForDriver(drv.ID(), req.Name, line)
 		if drv.ID() == driver.BuiltinGoldenGateDriverID {
 			if pct, msg, ok := parsePercentLine(line); ok {
-				a.tasks.mgr.update(id, host.Update{Kind: host.KindStep, Step: msg, Message: msg, Percent: pct})
+				a.tasks.mgr.update(id, host.Update{Kind: host.KindProgress, Step: msg, Message: msg, Percent: pct})
 			} else if strings.TrimSpace(line) != "" {
 				a.tasks.mgr.update(id, host.Update{Kind: host.KindStep, Step: line, Message: line, Percent: -1})
 			}
