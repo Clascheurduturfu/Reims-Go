@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 BRIDGE="__BRIDGE_URL__"
+curl -fsS -X POST -H "Content-Type: application/json" \
+  -d '{"pct":30,"message":"Recovery Terminal connected, preparing work disk..."}' "$BRIDGE/progress" >/dev/null 2>&1 || true
 report_fail() {
   local rc="$1" msg="$2"
   msg="${msg//\"/\'}"
@@ -14,7 +16,7 @@ WORK_DEV="$(ioreg -rc IOBlockStorageDevice | /usr/bin/perl -ne '
 ' || true)"
 if [ -z "$WORK_DEV" ]; then
   for d in $(diskutil list -plist physical | plutil -convert xml1 -o - - | grep -oE 'disk[0-9]+' | sort -u); do
-    if diskutil info -plist "$d" 2>/dev/null | /usr/bin/perl -0777 -ne 'exit 0 if m(<key>BusProtocol</key>\s*<string>PCI-Express</string>)i && m(<key>TotalSize</key>\s*<integer>(\d+)</integer>) && $1 == 95944704000; exit 1'; then
+    if diskutil info -plist "$d" 2>/dev/null | /usr/bin/perl -0777 -ne 'exit 0 if m(<key>BusProtocol</key>\s*<string>PCI-Express</string>)i && m(<key>TotalSize</key>\s*<integer>(\d+)</integer>) && $1 >= 95930000000 && $1 <= 95960000000; exit 1'; then
       WORK_DEV="$d"
       break
     fi

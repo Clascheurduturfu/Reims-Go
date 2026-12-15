@@ -60,6 +60,7 @@ func resolveOVMFPair(engineDir string) (codePath, varsPath string, err error) {
 
 func buildBootstrapScript(bridgePort int, pythonSHA, targetSerial, workSerial string) []byte {
 	rep := strings.NewReplacer(
+		"\r\n", "\n",
 		"__BRIDGE_URL__", fmt.Sprintf("http://10.0.2.2:%d", bridgePort),
 		"__PYTHON_SHA__", pythonSHA,
 		"__TARGET_SERIAL__", targetSerial,
@@ -184,7 +185,7 @@ func ppmHasRecoveryMenubar(raw []byte) (w, h int, ready bool) {
 	return w, h, barBright >= 250 && barDark >= 1500
 }
 
-func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeServer, scrPPM string, procExited <-chan error) error {
+func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeServer, scrPPM, failPPM string, procExited <-chan error, logf func(string, ...any)) error {
 	deadline := time.Now().Add(8 * time.Minute)
 	screenW, screenH := 1280, 800
 	uiReady := false
@@ -219,8 +220,16 @@ func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeS
 		}
 	}
 	if !uiReady {
+		if failPPM != "" {
+			_, _ = conn.Screendump(failPPM)
+		}
 		return errors.New("macOS Recovery UI did not become ready within 8 minutes")
 	}
+
+	if logf != nil {
+		logf("[29%%] Recovery UI detected (%dx%d); opening Recovery Terminal...", screenW, screenH)
+	}
+	time.Sleep(3 * time.Second)
 
 	click := func(x, y int) {
 		_ = qmp.MouseButtonAt(conn, x, y, screenW, screenH, "left", true)
@@ -237,12 +246,21 @@ func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeS
 
 	fetchCmd := fmt.Sprintf("curl -fsSL http://10.0.2.2:%d/bootstrap.sh -o /tmp/b.sh\n", srv.port)
 	for attempt := 1; attempt <= 3; attempt++ {
+		if logf != nil {
+			logf("Opening Recovery Terminal (attempt %d/3)...", attempt)
+		}
+		if attempt == 2 {
+			// Dismiss Language Chooser if Recovery stopped there before showing Utilities.
+			_ = qmp.PressKeys(conn, "ret")
+			_ = qmp.ReleaseInputs(conn, []string{"ret"}, nil)
+			time.Sleep(4 * time.Second)
+		}
 		click(242, 16)
 		time.Sleep(1500 * time.Millisecond)
 		if err := typeCmd("ter\n"); err != nil {
 			return err
 		}
-		time.Sleep(2500 * time.Millisecond)
+		time.Sleep(3 * time.Second)
 		click(screenW/2, screenH/2)
 		time.Sleep(600 * time.Millisecond)
 		if err := typeCmd(fetchCmd); err != nil {
@@ -254,11 +272,21 @@ func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeS
 		}
 		select {
 		case <-srv.activeCh:
+			if logf != nil {
+				logf("[30%%] Recovery Terminal connected to host bridge.")
+			}
 			return nil
+		case failMsg := <-srv.failCh:
+			return fmt.Errorf("Golden Gate Recovery builder failed: %s", failMsg)
+		case err := <-procExited:
+			return fmt.Errorf("Recovery QEMU exited during Terminal bootstrap: %w", err)
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(30 * time.Second):
+		case <-time.After(45 * time.Second):
 		}
+	}
+	if failPPM != "" {
+		_, _ = conn.Screendump(failPPM)
 	}
 	return errors.New("Recovery Terminal did not contact host HTTP bridge after 3 attempts")
 }
@@ -495,7 +523,11 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		return errors.New("timed out waiting for Recovery QEMU QMP port")
 	}
 
-	err = driveRecoveryTerminal(qCtx, conn, srv, scrPPM, procExited)
+	failPPM := ""
+	if strings.TrimSpace(cfg.DataRoot) != "" {
+		failPPM = filepath.Join(cfg.DataRoot, "logs", "goldengate-"+filepath.Base(vmDir)+"-recovery-fail.ppm")
+	}
+	err = driveRecoveryTerminal(qCtx, conn, srv, scrPPM, failPPM, procExited, logf)
 	_ = conn.Close()
 	if err != nil {
 		return err

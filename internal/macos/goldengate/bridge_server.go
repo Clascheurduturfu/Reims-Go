@@ -137,6 +137,9 @@ func (b *ipswBridgeServer) handlePost(w http.ResponseWriter, r *http.Request) {
 
 func (b *ipswBridgeServer) handleGetOrHead(w http.ResponseWriter, r *http.Request) {
 	reqPath := r.URL.Path
+	if reqPath == "/bootstrap.sh" || reqPath == "/guest_assemble_driver.py" {
+		b.activeOnce.Do(func() { close(b.activeCh) })
+	}
 	if blob, ok := b.memRoutes[reqPath]; ok {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		http.ServeContent(w, r, filepath.Base(reqPath), time.Time{}, bytes.NewReader(blob))
