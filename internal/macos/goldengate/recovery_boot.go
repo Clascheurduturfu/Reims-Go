@@ -201,5 +201,6 @@ func prepareRecoveryBootImage(ctx context.Context, cacheDir, workDir string, onS
 	if err := diskfs.BuildGPTFAT32(stage, imgPath, "RECOVERY", 64<<20); err != nil {
 		return "", err
 	}
+	_ = os.RemoveAll(stage)
 	return imgPath, nil
 }

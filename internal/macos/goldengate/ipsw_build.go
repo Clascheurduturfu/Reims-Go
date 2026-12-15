@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 func validateIPSWFile(ipswPath string) error {
@@ -291,15 +293,6 @@ func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeS
 	return errors.New("Recovery Terminal did not contact host HTTP bridge after 3 attempts")
 }
 
-const ggMinBuildFreeGB = 85.0
-
-func checkIPSWBuildDiskSpace(freeGB float64) error {
-	if freeGB > 0 && freeGB < ggMinBuildFreeGB {
-		return fmt.Errorf("macOS 27 Golden Gate IPSW build requires at least %.0f GB of free disk space in the target folder (%.1f GB available)", ggMinBuildFreeGB, freeGB)
-	}
-	return nil
-}
-
 func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile *ggProfile, ipswPath string, diskGiB int, stdout io.Writer) (buildErr error) {
 	var buildLog *os.File
 	if strings.TrimSpace(cfg.DataRoot) != "" {
@@ -326,8 +319,14 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 			_, _ = fmt.Fprintln(stdout, line)
 		}
 	}
-	if err := checkIPSWBuildDiskSpace(host.Inspect(vmDir).FreeDiskGB); err != nil {
+	workDir, splitWork, err := chooseIPSWWorkDir(vmDir, []string{os.TempDir(), cfg.TempDir()}, func(dir string) float64 {
+		return host.Inspect(dir).FreeDiskGB
+	})
+	if err != nil {
 		return err
+	}
+	if splitWork {
+		logf("Using %s for temporary build workspace so %s only stores the final VM disk.", workDir, vmDir)
 	}
 	ipswAbs, err := filepath.Abs(ipswPath)
 	if err != nil {
@@ -379,7 +378,6 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		strings.ToLower(pinnedDonorInstSHA): pinnedDonorInstURL,
 	}
 
-	workDir := filepath.Join(vmDir, ".build-tmp")
 	_ = os.RemoveAll(workDir)
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return err
@@ -400,11 +398,11 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 	}
 	outDisk := filepath.Join(disksDir, "current.qcow2")
 	logf("[25%%] Creating %d GiB flat system disk...", diskGiB)
-	if err := runQEMUImg(ctx, &cfg, eng, qemuImg, "create", "-f", "qcow2", outDisk, fmt.Sprintf("%dG", diskGiB)); err != nil {
+	if err := runQEMUImg(ctx, &cfg, eng, qemuImg, "create", "-f", "qcow2", "-o", "lazy_refcounts=on", outDisk, fmt.Sprintf("%dG", diskGiB)); err != nil {
 		return err
 	}
 	workDisk := filepath.Join(workDir, "gg-work.qcow2")
-	if err := runQEMUImg(ctx, &cfg, eng, qemuImg, "create", "-f", "qcow2", workDisk, "91500M"); err != nil {
+	if err := runQEMUImg(ctx, &cfg, eng, qemuImg, "create", "-f", "qcow2", "-o", "lazy_refcounts=on", workDisk, "91500M"); err != nil {
 		return err
 	}
 	recVars := filepath.Join(workDir, "rec-vars.fd")
@@ -435,6 +433,7 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 	if strings.TrimSpace(profile.SMCOSK) != "" {
 		smcDev += ",osk=" + strings.ReplaceAll(profile.SMCOSK, ",", ",,")
 	}
+	buildVCPUs := recoveryBuildVCPUs(runtime.NumCPU())
 	serialLog := filepath.Join(workDir, "recovery-serial.log")
 	scrPPM := filepath.Join(workDir, "rec-screen.ppm")
 	qemuArgs := []string{
@@ -443,7 +442,7 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		"-machine", "q35,memory-backend=ram,max-ram-below-4g=1G",
 		"-object", "memory-backend-ram,id=ram,size=8192M",
 		"-cpu", staticCPUModel,
-		"-smp", "4",
+		"-smp", fmt.Sprintf("%d,sockets=1,cores=%d,threads=1", buildVCPUs, buildVCPUs),
 		"-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
 		"-global", "ICH9-LPC.disable_s3=1",
 		"-global", "ICH9-LPC.disable_s4=1",
@@ -457,9 +456,9 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		"-device", "qemu-xhci,id=xhci,addr=0x5,p2=8,p3=6,conditional-intr-mapping=on",
 		"-device", "usb-kbd,id=kbd,bus=xhci.0",
 		"-device", "usb-tablet,id=tablet,bus=xhci.0",
-		"-drive", "id=ggwork,if=none,format=qcow2,file=" + qemuOptPath(workDisk),
+		"-drive", "id=ggwork,if=none,format=qcow2,cache=writeback,discard=unmap,file=" + qemuOptPath(workDisk),
 		"-device", "nvme,drive=ggwork,serial=GGWORK01",
-		"-drive", "id=ggtarget,if=none,format=qcow2,file=" + qemuOptPath(outDisk),
+		"-drive", "id=ggtarget,if=none,format=qcow2,cache=writeback,discard=unmap,file=" + qemuOptPath(outDisk),
 		"-device", "nvme,drive=ggtarget,serial=GGTARGET01",
 		"-netdev", "user,id=net0",
 		"-device", "virtio-net-pci,netdev=net0",
@@ -469,7 +468,7 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		"-qmp", fmt.Sprintf("tcp:127.0.0.1:%d,server=on,wait=off", qmpPort),
 	}
 
-	logf("[28%%] Booting Zero-Donor macOS Recovery builder...")
+	logf("[28%%] Booting Zero-Donor macOS Recovery builder (%d vCPUs)...", buildVCPUs)
 	qCtx, qCancel := context.WithTimeout(ctx, 4*time.Hour)
 	defer qCancel()
 	cmd := exec.CommandContext(qCtx, qemuExe, qemuArgs...)
@@ -485,20 +484,27 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		_ = stderrF.Close()
 		return fmt.Errorf("start Recovery QEMU: %w", err)
 	}
+	if cmd.Process != nil {
+		if line, _ := vmstart.ApplyVMAffinity(cfg.Locale, host.Inspect(vmDir), vmDir, cfg.AutoPinPCores, cmd.Process.Pid, buildVCPUs, false); line != "" {
+			logf("%s", line)
+		}
+	}
 	procExited := make(chan error, 1)
+	procDone := make(chan struct{})
 	go func() {
 		procExited <- cmd.Wait()
+		close(procDone)
 		_ = stderrF.Close()
 	}()
 	defer func() {
 		qCancel()
 		select {
-		case <-procExited:
+		case <-procDone:
 		case <-time.After(10 * time.Second):
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
 			}
-			<-procExited
+			<-procDone
 		}
 	}()
 
@@ -533,19 +539,17 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		return err
 	}
 
-	select {
-	case <-srv.uploadCh:
-	case failMsg := <-srv.failCh:
-		return fmt.Errorf("Golden Gate Recovery builder failed: %s", failMsg)
-	case err := <-procExited:
-		return fmt.Errorf("Recovery QEMU exited before uploading OpenCore bundle: %w", err)
-	case <-qCtx.Done():
-		return errors.New("Golden Gate IPSW build timed out or was canceled")
+	if err := waitIPSWBuildCompletion(qCtx, qmpPort, vmDir, workDir, srv, procExited); err != nil {
+		return err
 	}
 
 	if connShutdown, serr := qmp.Dial(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", qmpPort)); serr == nil {
 		_ = connShutdown.Execute("quit", nil)
 		_ = connShutdown.Close()
+	}
+	select {
+	case <-procDone:
+	case <-time.After(15 * time.Second):
 	}
 
 	logf("[94%%] Building OpenCore EFI boot image...")

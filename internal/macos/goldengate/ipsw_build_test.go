@@ -1,11 +1,16 @@
 package goldengate
 
 import (
+	"bufio"
+	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 )
@@ -104,14 +109,105 @@ func TestBuildRecoveryAndFinalGoldenGatePlist(t *testing.T) {
 	}
 }
 
-func TestCheckIPSWBuildDiskSpace(t *testing.T) {
-	if err := checkIPSWBuildDiskSpace(60); err == nil {
-		t.Fatal("expected error when free space is below minimum")
+func TestChooseIPSWWorkDir(t *testing.T) {
+	vmDir := filepath.Join(t.TempDir(), "macos-golden-gate-2")
+	sameTemp := filepath.Join(t.TempDir(), "temp")
+
+	// Unknown free space (0) defaults to in-folder .build-tmp without error.
+	w, split, err := chooseIPSWWorkDir(vmDir, []string{sameTemp}, func(string) float64 { return 0 })
+	if err != nil || split || w != filepath.Join(vmDir, ".build-tmp") {
+		t.Fatalf("unknown free space: got (%q, %v, %v)", w, split, err)
 	}
-	if err := checkIPSWBuildDiskSpace(95); err != nil {
-		t.Fatalf("unexpected error for 95 GB free: %v", err)
+
+	// Plenty of free space on target volume keeps .build-tmp next to the VM.
+	w, split, err = chooseIPSWWorkDir(vmDir, []string{sameTemp}, func(string) float64 { return 140 })
+	if err != nil || split || w != filepath.Join(vmDir, ".build-tmp") {
+		t.Fatalf("140 GB free: got (%q, %v, %v)", w, split, err)
 	}
-	if err := checkIPSWBuildDiskSpace(0); err != nil {
-		t.Fatalf("unknown free space (0) should not fail: %v", err)
+
+	// Below target disk floor (< 55 GB) always fails.
+	if _, _, err := chooseIPSWWorkDir(vmDir, []string{sameTemp}, func(string) float64 { return 40 }); err == nil {
+		t.Fatal("expected error when target has < 55 GB free")
+	}
+
+	// Same volume with 100 GB (< 125 GB) cannot hold both work + target disks.
+	if _, _, err := chooseIPSWWorkDir(vmDir, []string{sameTemp}, func(string) float64 { return 100 }); err == nil {
+		t.Fatal("expected error when single volume has only 100 GB free")
+	}
+
+	if runtime.GOOS == "windows" {
+		// Split across F: (99 GB) + C:\Temp (260 GB) succeeds.
+		freeByVol := map[string]float64{"F:": 99.3, "C:": 260.0, "D:": 80.0}
+		lookup := func(p string) float64 { return freeByVol[strings.ToUpper(filepath.VolumeName(p))] }
+
+		w, split, err = chooseIPSWWorkDir(`F:\macos-golden-gate-2`, []string{`D:\tmp`, `C:\Temp`}, lookup)
+		if err != nil || !split || w != `C:\Temp\reims-gg-build-macos-golden-gate-2` {
+			t.Fatalf("split drive build: got (%q, %v, %v)", w, split, err)
+		}
+
+		// Split fails cleanly when alternate temp drive lacks 95 GB.
+		if _, _, err := chooseIPSWWorkDir(`F:\macos-golden-gate-2`, []string{`D:\tmp`}, lookup); err == nil {
+			t.Fatal("expected error when alternate temp volume has only 80 GB free")
+		}
+	}
+}
+
+func TestRecoveryBuildVCPUs(t *testing.T) {
+	cases := []struct{ host, want int }{
+		{2, 4},
+		{4, 4},
+		{8, 4},
+		{12, 6},
+		{16, 8},
+		{32, 8},
+	}
+	for _, tc := range cases {
+		if got := recoveryBuildVCPUs(tc.host); got != tc.want {
+			t.Fatalf("recoveryBuildVCPUs(%d) = %d, want %d", tc.host, got, tc.want)
+		}
+	}
+}
+
+func TestWaitIPSWBuildCompletionDetectsIOError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = conn.Write([]byte(`{"QMP":{"version":{"qemu":{"major":9}}}}` + "\n"))
+				sc := bufio.NewScanner(conn)
+				for sc.Scan() {
+					line := sc.Text()
+					if strings.Contains(line, "qmp_capabilities") {
+						_, _ = conn.Write([]byte(`{"return":{}}` + "\n"))
+					} else if strings.Contains(line, "query-status") {
+						_, _ = conn.Write([]byte(`{"return":{"status":"io-error","running":false}}` + "\n"))
+					}
+				}
+			}(c)
+		}
+	}()
+
+	orig := qmpBuildPollInterval
+	qmpBuildPollInterval = 25 * time.Millisecond
+	t.Cleanup(func() { qmpBuildPollInterval = orig })
+
+	srv := &ipswBridgeServer{
+		uploadCh: make(chan struct{}),
+		failCh:   make(chan string, 1),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = waitIPSWBuildCompletion(ctx, ln.Addr().(*net.TCPAddr).Port, `F:\vm`, `C:\Temp\work`, srv, make(chan error, 1))
+	if err == nil || !strings.Contains(err.Error(), "disk I/O error") {
+		t.Fatalf("expected disk I/O error abort, got: %v", err)
 	}
 }
