@@ -34,26 +34,28 @@ func validateStorageRoot(raw string) (string, error) {
 	return p, nil
 }
 
-func resolveStorageDir(regDir, customRoot, vmName string) (storageDir string, isCustom bool, err error) {
+func resolveStorageDir(regDir, customRoot, vmName string) (storageDir string, isCustom, createdNew bool, err error) {
 	if customRoot == "" {
-		return regDir, false, nil
+		return regDir, false, false, nil
 	}
 	target := filepath.Join(customRoot, vmName)
 	if samePathFold(target, regDir) {
-		return regDir, false, nil
+		return regDir, false, false, nil
 	}
 	for _, existing := range []string{
 		filepath.Join(target, "disks", "current.qcow2"),
 		filepath.Join(target, "dev-test", "dev-test.qcow2"),
 	} {
 		if _, statErr := os.Stat(existing); statErr == nil {
-			return "", false, fmt.Errorf("destination folder %s already contains a VM disk (%s)", target, existing)
+			return "", false, false, fmt.Errorf("destination folder %s already contains a VM disk (%s)", target, existing)
 		}
 	}
+	_, statErr := os.Stat(target)
+	existed := statErr == nil
 	if err := os.MkdirAll(target, 0o755); err != nil {
-		return "", false, fmt.Errorf("create VM storage folder %s: %w", target, err)
+		return "", false, false, fmt.Errorf("create VM storage folder %s: %w", target, err)
 	}
-	return target, true, nil
+	return target, true, !existed, nil
 }
 
 func cleanupCustomStorageDir(p ggProfile) {

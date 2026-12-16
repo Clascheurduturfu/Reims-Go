@@ -578,18 +578,25 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 	if err != nil {
 		return err
 	}
+	_, dirStatErr := os.Stat(dir)
+	regExisted := dirStatErr == nil
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	var ownsRegDir bool
 	var storageDir string
 	var isCustomStorage bool
+	var ownsStorageDir bool
 	createdOK := false
 	defer func() {
-		if !createdOK && plan.mode == "ipsw" {
+		if createdOK {
+			return
+		}
+		if ownsRegDir {
 			_ = os.RemoveAll(dir)
-			if isCustomStorage && storageDir != "" {
-				_ = os.RemoveAll(storageDir)
-			}
+		}
+		if ownsStorageDir && storageDir != "" && (profile.SourceDir == "" || !samePathFold(storageDir, profile.SourceDir)) {
+			_ = os.RemoveAll(storageDir)
 		}
 	}()
 	release, err := lockGGDir(dir)
@@ -602,8 +609,9 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	ownsRegDir = !regExisted
 	cfg := d.config()
-	storageDir, isCustomStorage, err = resolveStorageDir(dir, plan.storageDir, req.Name)
+	storageDir, isCustomStorage, ownsStorageDir, err = resolveStorageDir(dir, plan.storageDir, req.Name)
 	if err != nil {
 		return err
 	}

@@ -352,13 +352,18 @@ func TestEnsureAMDUnifiedLayerDownloadsWithoutRustc(t *testing.T) {
 func TestResolveStorageDirSafety(t *testing.T) {
 	regDir := t.TempDir()
 	customRoot := t.TempDir()
-	got, isCustom, err := resolveStorageDir(regDir, customRoot, "gg-ssd")
-	if err != nil || !isCustom {
-		t.Fatalf("resolveStorageDir failed: got=%q custom=%v err=%v", got, isCustom, err)
+	got, isCustom, createdNew, err := resolveStorageDir(regDir, customRoot, "gg-ssd")
+	if err != nil || !isCustom || !createdNew {
+		t.Fatalf("resolveStorageDir failed: got=%q custom=%v createdNew=%v err=%v", got, isCustom, createdNew, err)
 	}
 	want := filepath.Join(customRoot, "gg-ssd")
 	if got != want {
 		t.Fatalf("storageDir = %q, want %q", got, want)
+	}
+	// Pre-existing empty directory must report createdNew=false so failed creation never deletes it.
+	_, _, createdAgain, err := resolveStorageDir(regDir, customRoot, "gg-ssd")
+	if err != nil || createdAgain {
+		t.Fatalf("existing storageDir should report createdNew=false: createdNew=%v err=%v", createdAgain, err)
 	}
 	if err := os.MkdirAll(filepath.Join(got, "disks"), 0o755); err != nil {
 		t.Fatal(err)
@@ -366,7 +371,7 @@ func TestResolveStorageDirSafety(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(got, "disks", "current.qcow2"), []byte("disk"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := resolveStorageDir(regDir, customRoot, "gg-ssd"); err == nil {
+	if _, _, _, err := resolveStorageDir(regDir, customRoot, "gg-ssd"); err == nil {
 		t.Fatal("expected error when destination already contains disks/current.qcow2")
 	}
 	cleanupCustomStorageDir(ggProfile{StorageDir: got, ImportMode: "ipsw"})
@@ -375,6 +380,115 @@ func TestResolveStorageDirSafety(t *testing.T) {
 	}
 	if _, err := os.Stat(customRoot); err != nil {
 		t.Fatalf("parent customRoot should never be removed: %v", err)
+	}
+}
+
+func TestCreateExistingVMNeverDeletesExistingData(t *testing.T) {
+	dataRoot := t.TempDir()
+	drv := NewDriver(func() config.Config { return config.Config{DataRoot: dataRoot} })
+
+	// Pre-create an existing Golden Gate VM with a sentinel disk.
+	existingDir := filepath.Join(ggRoot(config.Config{DataRoot: dataRoot}), "existing-gg")
+	if err := os.MkdirAll(filepath.Join(existingDir, "disks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	profilePath := filepath.Join(existingDir, profileFile)
+	diskPath := filepath.Join(existingDir, "disks", "current.qcow2")
+	if err := os.WriteFile(profilePath, []byte(`{"active_disk":"keep"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(diskPath, []byte("precious-vm-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a minimal valid .ipsw ZIP containing Restore.plist so ValidateCreate passes.
+	ipswPath := filepath.Join(t.TempDir(), "macOS27.ipsw")
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	zf, err := zw.Create("Restore.plist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = zf.Write([]byte("<plist/>"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ipswPath, zipBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Duplicate IPSW creation must fail with "already exists" WITHOUT deleting existingDir.
+	err = drv.Create(context.Background(), driver.CreateRequest{
+		Name: "existing-gg",
+		Options: map[string]any{
+			"install_mode": "ipsw",
+			"restore_ipsw": ipswPath,
+			"memory":       "16G",
+			"cpus":         8,
+		},
+	}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected already-exists error, got: %v", err)
+	}
+	if got, rerr := os.ReadFile(diskPath); rerr != nil || string(got) != "precious-vm-data" {
+		t.Fatalf("existing VM disk was damaged or deleted: err=%v content=%q", rerr, string(got))
+	}
+	if _, serr := os.Stat(profilePath); serr != nil {
+		t.Fatalf("existing VM profile was deleted: %v", serr)
+	}
+
+	// Brand-new VM whose build fails (canceled context) MUST clean up its own new folders,
+	// while a pre-existing custom storage folder must stay intact.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	customRoot := t.TempDir()
+	preExistingCustom := filepath.Join(customRoot, "brand-new-pre")
+	if err := os.MkdirAll(preExistingCustom, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(preExistingCustom, "user-note.txt")
+	if err := os.WriteFile(sentinel, []byte("keep-me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = drv.Create(canceledCtx, driver.CreateRequest{
+		Name: "brand-new-pre",
+		Options: map[string]any{
+			"install_mode": "ipsw",
+			"restore_ipsw": ipswPath,
+			"vm_dir":       customRoot,
+			"memory":       "16G",
+			"cpus":         8,
+		},
+	}, nil, nil)
+	if err == nil {
+		t.Fatal("expected IPSW build failure on canceled context")
+	}
+	// Newly created registration dir is cleaned up.
+	if _, serr := os.Stat(filepath.Join(ggRoot(config.Config{DataRoot: dataRoot}), "brand-new-pre")); !os.IsNotExist(serr) {
+		t.Fatalf("expected newly created failed VM registration dir to be removed, stat err=%v", serr)
+	}
+	// Pre-existing custom storage dir and its user file are untouched.
+	if got, rerr := os.ReadFile(sentinel); rerr != nil || string(got) != "keep-me" {
+		t.Fatalf("pre-existing custom storage folder was deleted: err=%v content=%q", rerr, string(got))
+	}
+
+	// Newly created custom storage dir IS cleaned up on failed creation.
+	err = drv.Create(canceledCtx, driver.CreateRequest{
+		Name: "brand-new-clean",
+		Options: map[string]any{
+			"install_mode": "ipsw",
+			"restore_ipsw": ipswPath,
+			"vm_dir":       customRoot,
+			"memory":       "16G",
+			"cpus":         8,
+		},
+	}, nil, nil)
+	if err == nil {
+		t.Fatal("expected IPSW build failure on canceled context")
+	}
+	if _, serr := os.Stat(filepath.Join(customRoot, "brand-new-clean")); !os.IsNotExist(serr) {
+		t.Fatalf("expected newly created failed custom storage dir to be removed, stat err=%v", serr)
 	}
 }
 
