@@ -543,6 +543,12 @@ def export_bound_opencore(disk_dev: str, kit_dir: Path, out_tar: Path) -> None:
                     shutil.copytree(src_gk, stage / 'Kexts' / gk)
                     shutil.copytree(src_gk, oc_src / 'Kexts' / gk, dirs_exist_ok=True)
 
+            rgfx_script = Path(__file__).resolve().parent / 'rgfx_pointer_fix.py'
+            if rgfx_script.is_file():
+                rgfx_dst = stage / 'Kexts' / 'RgfxPointerFix.kext'
+                run([sys.executable, str(rgfx_script), '--output', str(rgfx_dst)])
+                shutil.copytree(rgfx_dst, oc_src / 'Kexts' / 'RgfxPointerFix.kext', dirs_exist_ok=True)
+
             cfg_path = oc_src / 'config.plist'
             if cfg_path.is_file():
                 cfg = plistlib.loads(cfg_path.read_bytes())
@@ -706,6 +712,22 @@ def install_arm64_tools_to_target(
             }
             plist_path.write_bytes(plistlib.dumps(plist_data))
             os.chmod(plist_path, 0o644)
+            # Pre-enable METAL_ERROR_MODE = 5 on the target Data volume so Metal
+            # stability tweaks are active from the very first boot.
+            prefs_dir = mnt / 'Library' / 'Preferences'
+            prefs_dir.mkdir(parents=True, exist_ok=True)
+            gprefs_path = prefs_dir / '.GlobalPreferences.plist'
+            gprefs: dict = {}
+            if gprefs_path.is_file():
+                try:
+                    loaded = plistlib.loads(gprefs_path.read_bytes())
+                    if isinstance(loaded, dict):
+                        gprefs = loaded
+                except Exception:
+                    gprefs = {}
+            gprefs['METAL_ERROR_MODE'] = 5
+            gprefs_path.write_bytes(plistlib.dumps(gprefs, fmt=plistlib.FMT_BINARY))
+            os.chmod(gprefs_path, 0o644)
         except Exception as err:
             print(f'WARN: could not copy arm64 tools onto Data volume: {err}', flush=True)
         finally:

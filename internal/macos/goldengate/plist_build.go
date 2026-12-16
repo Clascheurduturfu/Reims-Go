@@ -276,6 +276,7 @@ func driverPlistEntry(path, comment string) *plistNode {
 	d.set("Arguments", plistString(""))
 	d.set("Comment", plistString(comment))
 	d.set("Enabled", plistBool(true))
+	d.set("HideVerbose", plistBool(false))
 	d.set("LoadEarly", plistBool(false))
 	d.set("Path", plistString(path))
 	return d

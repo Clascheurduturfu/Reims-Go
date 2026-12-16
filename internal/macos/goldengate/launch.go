@@ -75,10 +75,6 @@ func buildQEMUArgs(eng rt.Installed, vmDir, qmpSock string, p ggProfile, sshPort
 	if cpuModel == "" {
 		cpuModel = staticCPUModel
 	}
-	smcDev := "isa-applesmc"
-	if strings.TrimSpace(p.SMCOSK) != "" {
-		smcDev += ",osk=" + strings.ReplaceAll(p.SMCOSK, ",", ",,")
-	}
 	gfx := fmt.Sprintf(
 		"reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,displays=1,resolution=%s,romfile=%s",
 		p.Resolution, qemuOptPath(romPath),
@@ -96,29 +92,36 @@ func buildQEMUArgs(eng rt.Installed, vmDir, qmpSock string, p ggProfile, sshPort
 		"-global", "ICH9-LPC.disable_s3=1",
 		"-global", "ICH9-LPC.disable_s4=1",
 		"-device", "pcie-root-port,bus=pcie.0,addr=0x1,slot=1,speed=16,width=32",
-		"-device", smcDev,
-		"-drive", "if=pflash,format=raw,readonly=on,file=" + qemuOptPath(p.FirmwareCode),
-		"-drive", "if=pflash,format=raw,file=" + qemuOptPath(p.FirmwareVars),
+	}
+	// Only attach QEMU's hardware AppleSMC when an explicit OSK is configured;
+	// a bare isa-applesmc advertises QEMU's dummy key, causing VirtualSMC.kext
+	// to disable itself and DSMOS to fail.
+	if osk := strings.TrimSpace(p.SMCOSK); osk != "" {
+		args = append(args, "-device", "isa-applesmc,osk="+strings.ReplaceAll(osk, ",", ",,"))
+	}
+	args = append(args,
+		"-drive", "if=pflash,format=raw,readonly=on,file="+qemuOptPath(p.FirmwareCode),
+		"-drive", "if=pflash,format=raw,file="+qemuOptPath(p.FirmwareVars),
 		"-smbios", "type=2",
 		"-device", "ich9-ahci,id=sata,addr=0x2",
-		"-drive", "id=opencore,if=none,format=raw,snapshot=on,file=" + qemuOptPath(p.OpenCore),
+		"-drive", "id=opencore,if=none,format=raw,snapshot=on,file="+qemuOptPath(p.OpenCore),
 		"-device", "ide-hd,bus=sata.2,drive=opencore,bootindex=1",
-		"-drive", "id=disk,if=none,format=qcow2,file=" + qemuOptPath(p.ActiveDisk),
+		"-drive", "id=disk,if=none,format=qcow2,file="+qemuOptPath(p.ActiveDisk),
 		"-device", "ide-hd,bus=sata.3,drive=disk,rotation_rate=1",
 		"-netdev", fmt.Sprintf("user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:%d-:22", sshPort),
-		"-device", "virtio-net-pci,netdev=net0,id=net0,mac=" + p.MAC + ",addr=0x3",
+		"-device", "virtio-net-pci,netdev=net0,id=net0,mac="+p.MAC+",addr=0x3",
 		"-vga", "none",
 		"-device", gfx,
 		"-device", "qemu-xhci,id=xhci,addr=0x5,p2=8,p3=6,conditional-intr-mapping=on",
 		"-device", "usb-kbd,id=kbd,bus=xhci.0",
 		"-device", "usb-tablet,id=tablet,bus=xhci.0",
-		"-audiodev", audio + ",id=snd0,in.voices=0",
+		"-audiodev", audio+",id=snd0,in.voices=0",
 		"-device", "virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1,x-ascending-capabilities=on",
 		"-display", "none",
 		"-monitor", "none",
-		"-serial", "file:" + qemuOptPath(serialLog),
-		"-qmp", "unix:" + qemuOptPath(qmpSock) + ",server=on,wait=off",
-	}
+		"-serial", "file:"+qemuOptPath(serialLog),
+		"-qmp", "unix:"+qemuOptPath(qmpSock)+",server=on,wait=off",
+	)
 	if strings.TrimSpace(toolsISO) != "" {
 		args = append(args,
 			"-drive", "id=tools,if=none,format=raw,media=cdrom,readonly=on,file="+qemuOptPath(toolsISO),

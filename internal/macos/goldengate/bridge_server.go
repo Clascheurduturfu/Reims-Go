@@ -195,7 +195,7 @@ func (b *ipswBridgeServer) handlePost(w http.ResponseWriter, r *http.Request) {
 
 func (b *ipswBridgeServer) handleGetOrHead(w http.ResponseWriter, r *http.Request) {
 	reqPath, authed := b.authorizeRequest(r)
-	if (strings.HasPrefix(r.URL.Path, "/t/") || reqPath == "/bootstrap.sh") && !authed {
+	if b.authToken != "" && !authed {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

@@ -295,11 +295,7 @@ func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeS
 }
 
 func buildRecoveryQEMUArgs(ovmfCode, recVars, recImg, workDisk, outDisk, serialLog, smcOSK string, buildVCPUs, qmpPort int) []string {
-	smcDev := "isa-applesmc"
-	if strings.TrimSpace(smcOSK) != "" {
-		smcDev += ",osk=" + strings.ReplaceAll(smcOSK, ",", ",,")
-	}
-	return []string{
+	args := []string{
 		"-L", filepath.ToSlash(filepath.Dir(ovmfCode)),
 		"-accel", "whpx,hyperv=off",
 		"-machine", "q35,memory-backend=ram,max-ram-below-4g=1G",
@@ -309,27 +305,31 @@ func buildRecoveryQEMUArgs(ovmfCode, recVars, recImg, workDisk, outDisk, serialL
 		"-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
 		"-global", "ICH9-LPC.disable_s3=1",
 		"-global", "ICH9-LPC.disable_s4=1",
-		"-device", smcDev,
-		"-drive", "if=pflash,format=raw,readonly=on,file=" + qemuOptPath(ovmfCode),
-		"-drive", "if=pflash,format=raw,file=" + qemuOptPath(recVars),
+	}
+	if osk := strings.TrimSpace(smcOSK); osk != "" {
+		args = append(args, "-device", "isa-applesmc,osk="+strings.ReplaceAll(osk, ",", ",,"))
+	}
+	return append(args,
+		"-drive", "if=pflash,format=raw,readonly=on,file="+qemuOptPath(ovmfCode),
+		"-drive", "if=pflash,format=raw,file="+qemuOptPath(recVars),
 		"-smbios", "type=2",
 		"-device", "ich9-ahci,id=sata,addr=0x2",
-		"-drive", "id=recov,if=none,format=raw,snapshot=on,file=" + qemuOptPath(recImg),
+		"-drive", "id=recov,if=none,format=raw,snapshot=on,file="+qemuOptPath(recImg),
 		"-device", "ide-hd,bus=sata.2,drive=recov,bootindex=1",
 		"-device", "qemu-xhci,id=xhci,addr=0x5,p2=8,p3=6,conditional-intr-mapping=on",
 		"-device", "usb-kbd,id=kbd,bus=xhci.0",
 		"-device", "usb-tablet,id=tablet,bus=xhci.0",
-		"-drive", "id=ggwork,if=none,format=qcow2,cache=writeback,discard=unmap,file=" + qemuOptPath(workDisk),
+		"-drive", "id=ggwork,if=none,format=qcow2,cache=writeback,discard=unmap,file="+qemuOptPath(workDisk),
 		"-device", "nvme,drive=ggwork,serial=GGWORK01",
-		"-drive", "id=ggtarget,if=none,format=qcow2,cache=writeback,discard=unmap,file=" + qemuOptPath(outDisk),
+		"-drive", "id=ggtarget,if=none,format=qcow2,cache=writeback,discard=unmap,file="+qemuOptPath(outDisk),
 		"-device", "nvme,drive=ggtarget,serial=GGTARGET01",
 		"-netdev", "user,id=net0",
 		"-device", "virtio-net-pci,netdev=net0",
 		"-vga", "std",
 		"-display", "none",
-		"-serial", "file:" + qemuOptPath(serialLog),
+		"-serial", "file:"+qemuOptPath(serialLog),
 		"-qmp", fmt.Sprintf("tcp:127.0.0.1:%d,server=on,wait=off", qmpPort),
-	}
+	)
 }
 
 func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile *ggProfile, ipswPath string, diskGiB int, stdout io.Writer) (buildErr error) {
@@ -436,6 +436,7 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		}
 	}
 	outDisk := filepath.Join(disksDir, "current.qcow2")
+	profile.ActiveDisk = outDisk
 	logf("[25%%] Creating %d GiB flat system disk...", diskGiB)
 	if err := runQEMUImg(ctx, &cfg, eng, qemuImg, "create", "-f", "qcow2", "-o", "lazy_refcounts=on", outDisk, fmt.Sprintf("%dG", diskGiB)); err != nil {
 		return err
@@ -581,21 +582,20 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 	if err != nil {
 		return err
 	}
+	profile.OpenCore = ocImg
 	dstCode := filepath.Join(fwDir, "OVMF_CODE.fd")
-	dstVars := filepath.Join(fwDir, "OVMF_VARS.fd")
+	profile.FirmwareCode = dstCode
 	if err := copyRegularFile(ovmfCode, dstCode); err != nil {
 		return err
 	}
+	dstVars := filepath.Join(fwDir, "OVMF_VARS.fd")
+	profile.FirmwareVars = dstVars
 	if err := copyRegularFile(ovmfVarsTpl, dstVars); err != nil {
 		return err
 	}
 
 	profile.Adopted = false
 	profile.ImportMode = "ipsw"
-	profile.ActiveDisk = outDisk
-	profile.OpenCore = ocImg
-	profile.FirmwareCode = dstCode
-	profile.FirmwareVars = dstVars
 	logf("[100%%] Golden Gate VM build complete.")
 	return nil
 }

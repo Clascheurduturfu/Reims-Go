@@ -83,8 +83,8 @@ func TestIPSWBridgeServerRoutesAndRange(t *testing.T) {
 	authedBase := fmt.Sprintf("%s/t/%s", base, srv.authToken)
 	c := newDownloadClient()
 
-	// 1. Byte-range request on /source.ipsw
-	req, _ := http.NewRequest(http.MethodGet, base+"/source.ipsw", nil)
+	// 1. Authenticated byte-range request on /source.ipsw
+	req, _ := http.NewRequest(http.MethodGet, authedBase+"/source.ipsw", nil)
 	req.Header.Set("Range", "bytes=4-7")
 	resp, err := c.Do(req)
 	if err != nil {
@@ -96,11 +96,14 @@ func TestIPSWBridgeServerRoutesAndRange(t *testing.T) {
 		t.Fatalf("range response = (%d, %q), want (206, %q)", resp.StatusCode, string(body), "4567")
 	}
 
-	// 2. Unauthenticated bootstrap/progress/upload requests must be rejected with 401.
+	// 2. Unauthenticated GET/POST requests must be rejected with 401 and never trigger activeCh/failCh.
 	for _, tc := range []struct {
 		method, url, payload string
 	}{
 		{http.MethodGet, base + "/bootstrap.sh", ""},
+		{http.MethodGet, base + "/guest_assemble_driver.py", ""},
+		{http.MethodGet, base + "/source.ipsw", ""},
+		{http.MethodGet, base + "/sha256/DEADBEEF", ""},
 		{http.MethodGet, base + "/t/wrong-token/bootstrap.sh", ""},
 		{http.MethodPost, base + "/progress", `{"pct":-1,"message":"spoofed"}`},
 		{http.MethodPost, base + "/t/wrong-token/progress", `{"pct":-1,"message":"spoofed"}`},
@@ -122,6 +125,8 @@ func TestIPSWBridgeServerRoutesAndRange(t *testing.T) {
 		}
 	}
 	select {
+	case <-srv.activeCh:
+		t.Fatal("unauthenticated GET unexpectedly closed activeCh")
 	case msg := <-srv.failCh:
 		t.Fatalf("unauthenticated POST /progress triggered failCh: %q", msg)
 	default:
@@ -139,8 +144,8 @@ func TestIPSWBridgeServerRoutesAndRange(t *testing.T) {
 		t.Fatalf("bootstrap = (%d, %q), want (200, %q)", resp.StatusCode, string(memBody), wantBoot)
 	}
 
-	// 4. Proxy SHA route
-	resp, err = c.Get(base + "/sha256/DEADBEEF")
+	// 4. Authenticated proxy SHA route
+	resp, err = c.Get(authedBase + "/sha256/DEADBEEF")
 	if err != nil {
 		t.Fatal(err)
 	}

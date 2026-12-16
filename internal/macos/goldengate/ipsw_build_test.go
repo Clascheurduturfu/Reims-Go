@@ -102,9 +102,19 @@ func TestBuildRecoveryAndFinalGoldenGatePlist(t *testing.T) {
 		t.Fatalf("buildFinalGoldenGatePlist: %v", err)
 	}
 	finStr := string(fin)
-	for _, want := range []string{"Lilu.kext", "VirtualSMC.kext", "RgfxPointerFix.kext", "apfs.efi", "1920x1080", "iMac20,1", "-lilubetaall"} {
+	for _, want := range []string{
+		"Lilu.kext", "VirtualSMC.kext", "RgfxPointerFix.kext", "apfs.efi", "1920x1080", "iMac20,1", "-lilubetaall",
+		"Reims Apple Account compatibility counter",
+		"Reims Apple Account virtual-machine query",
+		"<key>ShowPicker</key>\n\t\t\t<false/>",
+	} {
 		if !strings.Contains(finStr, want) {
 			t.Fatalf("final plist missing %q", want)
+		}
+	}
+	for _, forbid := range []string{"serial=3", "debug=0x108", "-v keepsyms=1"} {
+		if strings.Contains(finStr, forbid) {
+			t.Fatalf("final plist must not enable synchronous debug boot-arg %q", forbid)
 		}
 	}
 }

@@ -227,6 +227,14 @@ func TestBuildQEMUArgsCarriesLoadBearingFlags(t *testing.T) {
 			t.Fatalf("QEMU args missing %q:\n%s", needle, joined)
 		}
 	}
+	if strings.Contains(joined, "isa-applesmc") {
+		t.Fatalf("QEMU args must omit bare isa-applesmc when SMCOSK is empty so VirtualSMC.kext stays active:\n%s", joined)
+	}
+	p.SMCOSK = "synthetic-test-key"
+	withOSK := strings.Join(buildQEMUArgs(eng, `C:\Data Root\vms\gg`, `C:\Tmp\gg.sock`, p, 54321, "", ""), " ")
+	if !strings.Contains(withOSK, "-device isa-applesmc,osk=synthetic-test-key") {
+		t.Fatalf("QEMU args missing explicit isa-applesmc,osk when SMCOSK is set:\n%s", withOSK)
+	}
 }
 
 func TestEnsureAMDUnifiedLayerCompilesCleanly(t *testing.T) {

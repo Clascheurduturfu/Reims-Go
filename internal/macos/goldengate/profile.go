@@ -500,40 +500,45 @@ func prepareCopiedVM(ctx context.Context, cfg *config.Config, vmDir string, prof
 			return err
 		}
 	}
+	srcDisk := profile.ActiveDisk
+	srcOC := profile.OpenCore
+	srcCode := profile.FirmwareCode
+	srcVars := profile.FirmwareVars
+	srcISO := strings.TrimSpace(profile.ToolsISO)
 	dstDisk := filepath.Join(disksDir, "current.qcow2")
-	cmd := exec.CommandContext(ctx, qemuImg, "convert", "-O", "qcow2", profile.ActiveDisk, dstDisk)
+	profile.ActiveDisk = dstDisk
+	cmd := exec.CommandContext(ctx, qemuImg, "convert", "-O", "qcow2", srcDisk, dstDisk)
 	host.HideConsole(cmd)
 	cmd.Env = rt.BuildChildEnv(cfg, eng)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("copy/flatten disk %s: %w (%s)", profile.ActiveDisk, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("copy/flatten disk %s: %w (%s)", srcDisk, err, strings.TrimSpace(string(out)))
 	}
 	dstOC := filepath.Join(fwDir, "OpenCore.img")
-	if err := copyRegularFile(profile.OpenCore, dstOC); err != nil {
+	profile.OpenCore = dstOC
+	if err := copyRegularFile(srcOC, dstOC); err != nil {
 		return fmt.Errorf("copy OpenCore.img: %w", err)
 	}
 	dstCode := filepath.Join(fwDir, "OVMF_CODE.fd")
-	if err := copyRegularFile(profile.FirmwareCode, dstCode); err != nil {
+	profile.FirmwareCode = dstCode
+	if err := copyRegularFile(srcCode, dstCode); err != nil {
 		return fmt.Errorf("copy OVMF_CODE.fd: %w", err)
 	}
 	dstVars := filepath.Join(fwDir, "OVMF_VARS.fd")
-	if err := copyRegularFile(profile.FirmwareVars, dstVars); err != nil {
+	profile.FirmwareVars = dstVars
+	if err := copyRegularFile(srcVars, dstVars); err != nil {
 		return fmt.Errorf("copy OVMF_VARS.fd: %w", err)
 	}
-	if strings.TrimSpace(profile.ToolsISO) != "" {
+	if srcISO != "" {
 		dstISO := filepath.Join(toolsDir, "ReimsTools.iso")
-		if err := copyRegularFile(profile.ToolsISO, dstISO); err != nil {
+		profile.ToolsISO = dstISO
+		if err := copyRegularFile(srcISO, dstISO); err != nil {
 			return fmt.Errorf("copy tools ISO: %w", err)
 		}
-		profile.ToolsISO = dstISO
 	}
 	profile.Adopted = false
 	profile.OverlayMode = false
 	profile.BaseDisk = ""
 	profile.SourceDir = ""
-	profile.ActiveDisk = dstDisk
-	profile.OpenCore = dstOC
-	profile.FirmwareCode = dstCode
-	profile.FirmwareVars = dstVars
 	return nil
 }
 
@@ -598,6 +603,8 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 		}
 		if ownsStorageDir && storageDir != "" && (profile.SourceDir == "" || !samePathFold(storageDir, profile.SourceDir)) {
 			_ = os.RemoveAll(storageDir)
+		} else if isCustomStorage && profile.ImportMode != "link" {
+			cleanupCustomStorageDir(profile)
 		}
 	}()
 	release, err := lockGGDir(dir)
@@ -619,6 +626,10 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 	if err := errIfStorageOverlap(storageDir, profile.SourceDir); err != nil {
 		return err
 	}
+	if isCustomStorage && profile.ImportMode != "link" {
+		profile.StorageDir = storageDir
+		profile.StorageOwned = ownsStorageDir
+	}
 	switch profile.ImportMode {
 	case "ipsw":
 		if err := runIPSWBuild(ctx, cfg, storageDir, &profile, plan.ipswPath, plan.diskGiB, stdout); err != nil {
@@ -632,10 +643,6 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 		if err := prepareCopiedVM(ctx, &cfg, storageDir, &profile); err != nil {
 			return err
 		}
-	}
-	if isCustomStorage && profile.ImportMode != "link" {
-		profile.StorageDir = storageDir
-		profile.StorageOwned = ownsStorageDir
 	}
 	if err := driver.WriteOwnerDriver(dir, d.ID()); err != nil {
 		return err

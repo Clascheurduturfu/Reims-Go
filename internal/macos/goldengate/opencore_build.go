@@ -48,6 +48,33 @@ var builtinENOTTYPatch = ggKernelPatchJSON{
 	Replace:    "48c785b0fcffff000000006641837e7210eb55488d95b0fcffffbe21412040",
 }
 
+// builtinAppleAccountPatches swap kern.hv_vmm_present with hibernatecount so
+// macOS reports kern.hv_vmm_present=0 to Apple Account / iCloud auth daemons.
+var builtinAppleAccountPatches = []ggKernelPatchJSON{
+	{
+		Arch:       "x86_64",
+		Comment:    "Reims Apple Account compatibility counter",
+		Count:      1,
+		Enabled:    true,
+		Find:       "68696265726e61746568696472656164790068696265726e617465636f756e7400",
+		Identifier: "kernel",
+		MinKernel:  "24.0.0",
+		MaxKernel:  "27.99.99",
+		Replace:    "68696265726e61746568696472656164790068765f766d6d5f70726573656e7400",
+	},
+	{
+		Arch:       "x86_64",
+		Comment:    "Reims Apple Account virtual-machine query",
+		Count:      1,
+		Enabled:    true,
+		Find:       "626f6f742073657373696f6e20555549440068765f766d6d5f70726573656e7400",
+		Identifier: "kernel",
+		MinKernel:  "24.0.0",
+		MaxKernel:  "27.99.99",
+		Replace:    "626f6f742073657373696f6e20555549440068696265726e617465636f756e7400",
+	},
+}
+
 type ggKextSpec struct {
 	bundle, exe, minK, maxK, comment string
 }
@@ -100,18 +127,22 @@ func buildFinalGoldenGatePlist(sampleXML []byte, kextsDir, driversDir string, pa
 	}
 	kernel.set("Add", kextEntries)
 
-	hasENOTTY := false
-	combinedPatches := make([]ggKernelPatchJSON, 0, len(patches)+1)
+	combinedPatches := make([]ggKernelPatchJSON, 0, len(patches)+1+len(builtinAppleAccountPatches))
+	seenPatchKeys := make(map[string]bool, len(patches))
+	patchKey := func(p ggKernelPatchJSON) string {
+		return strings.ToLower(strings.TrimSpace(p.Find)) + ":" + strings.ToLower(strings.TrimSpace(p.Replace))
+	}
 	for _, p := range patches {
 		if p.Enabled {
 			combinedPatches = append(combinedPatches, p)
-			if p.Comment == builtinENOTTYPatch.Comment {
-				hasENOTTY = true
-			}
+			seenPatchKeys[patchKey(p)] = true
 		}
 	}
-	if !hasENOTTY {
-		combinedPatches = append(combinedPatches, builtinENOTTYPatch)
+	for _, bp := range append([]ggKernelPatchJSON{builtinENOTTYPatch}, builtinAppleAccountPatches...) {
+		if !seenPatchKeys[patchKey(bp)] {
+			combinedPatches = append(combinedPatches, bp)
+			seenPatchKeys[patchKey(bp)] = true
+		}
 	}
 	patchNodes := plistArray()
 	for i, p := range combinedPatches {
@@ -141,6 +172,7 @@ func buildFinalGoldenGatePlist(sampleXML []byte, kextsDir, driversDir string, pa
 	misc := root.getDict("Misc")
 	mBoot := misc.getDict("Boot")
 	mBoot.set("HideAuxiliary", plistBool(false))
+	mBoot.set("ShowPicker", plistBool(false))
 	mBoot.set("Timeout", plistInt(0))
 	mDebug := misc.getDict("Debug")
 	mDebug.set("AppleDebug", plistBool(true))
@@ -157,7 +189,9 @@ func buildFinalGoldenGatePlist(sampleXML []byte, kextsDir, driversDir string, pa
 
 	const appleGUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
 	nvAdd := root.getDict("NVRAM").getDict("Add").getDict(appleGUID)
-	nvAdd.set("boot-args", plistString("-v keepsyms=1 serial=3 debug=0x108 -lilubetaall -crypt_force_avx amfi_get_out_of_my_way=1 ipc_control_port_options=0 auxKCAtBoot=false"))
+	// Omit -v/serial=3/debug=0x108 on normal desktop boots: synchronous UART logging
+	// stalls every IntelCommpage/sandboxd event and turns a ~20s boot into 2+ minutes.
+	nvAdd.set("boot-args", plistString("-lilubetaall -crypt_force_avx amfi_get_out_of_my_way=1 ipc_control_port_options=0 auxKCAtBoot=false"))
 	nvAdd.set("csr-active-config", plistData([]byte{0x03, 0x08, 0x00, 0x00}))
 	nvAdd.set("prev-lang:kbd", plistData([]byte("en:252")))
 	nvAdd.set("run-efi-updater", plistString("No"))
