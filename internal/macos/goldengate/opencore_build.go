@@ -3,6 +3,7 @@ package goldengate
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"encoding/hex"
 	"encoding/json"
@@ -113,17 +114,17 @@ func buildFinalGoldenGatePlist(sampleXML []byte, kextsDir, driversDir string, pa
 		combinedPatches = append(combinedPatches, builtinENOTTYPatch)
 	}
 	patchNodes := plistArray()
-	for _, p := range combinedPatches {
+	for i, p := range combinedPatches {
+		findBytes, replBytes, maskBytes, replMaskBytes, err := decodeKernelPatch(p)
+		if err != nil {
+			return nil, fmt.Errorf("invalid kernel patch #%d (%s): %w", i, p.Comment, err)
+		}
 		d := plistDict()
 		d.set("Arch", plistString(p.Arch))
 		d.set("Base", plistString(p.Base))
 		d.set("Comment", plistString(p.Comment))
 		d.set("Count", plistInt(p.Count))
 		d.set("Enabled", plistBool(p.Enabled))
-		findBytes, _ := hex.DecodeString(strings.TrimSpace(p.Find))
-		replBytes, _ := hex.DecodeString(strings.TrimSpace(p.Replace))
-		maskBytes, _ := hex.DecodeString(strings.TrimSpace(p.Mask))
-		replMaskBytes, _ := hex.DecodeString(strings.TrimSpace(p.ReplaceMask))
 		d.set("Find", plistData(findBytes))
 		d.set("Identifier", plistString(p.Identifier))
 		d.set("Limit", plistInt(p.Limit))
@@ -201,6 +202,126 @@ func buildFinalGoldenGatePlist(sampleXML []byte, kextsDir, driversDir string, pa
 	uefi.getDict("Output").set("Resolution", plistString(resolution))
 
 	return encodePlistXML(root), nil
+}
+
+func decodeKernelPatch(p ggKernelPatchJSON) (find, repl, mask, replMask []byte, err error) {
+	find, err = hex.DecodeString(strings.TrimSpace(p.Find))
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("decode Find hex: %w", err)
+	}
+	repl, err = hex.DecodeString(strings.TrimSpace(p.Replace))
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("decode Replace hex: %w", err)
+	}
+	mask, err = hex.DecodeString(strings.TrimSpace(p.Mask))
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("decode Mask hex: %w", err)
+	}
+	replMask, err = hex.DecodeString(strings.TrimSpace(p.ReplaceMask))
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("decode ReplaceMask hex: %w", err)
+	}
+	if len(find) == 0 {
+		return nil, nil, nil, nil, errors.New("empty Find bytes")
+	}
+	if len(repl) != len(find) {
+		return nil, nil, nil, nil, fmt.Errorf("Replace length (%d) does not match Find length (%d)", len(repl), len(find))
+	}
+	if len(mask) > 0 && len(mask) != len(find) {
+		return nil, nil, nil, nil, fmt.Errorf("Mask length (%d) does not match Find length (%d)", len(mask), len(find))
+	}
+	if len(replMask) > 0 && len(replMask) != len(repl) {
+		return nil, nil, nil, nil, fmt.Errorf("ReplaceMask length (%d) does not match Replace length (%d)", len(replMask), len(repl))
+	}
+	return find, repl, mask, replMask, nil
+}
+
+func parseKernelPatchesJSON(raw []byte) ([]ggKernelPatchJSON, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var patches []ggKernelPatchJSON
+	if err := json.Unmarshal(raw, &patches); err != nil {
+		return nil, fmt.Errorf("parse kernel-patches.json: %w", err)
+	}
+	for i, p := range patches {
+		if !p.Enabled {
+			continue
+		}
+		if _, _, _, _, err := decodeKernelPatch(p); err != nil {
+			return nil, fmt.Errorf("kernel patch #%d (%s): %w", i, p.Comment, err)
+		}
+	}
+	return patches, nil
+}
+
+const maxUploadedOCBytes = 256 << 20
+
+// validateOpenCoreBundleTarGz verifies an uploaded OpenCore tarball before it is
+// written or accepted as build completion.
+func validateOpenCoreBundleTarGz(raw []byte) error {
+	if len(raw) == 0 {
+		return errors.New("empty OpenCore upload")
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("invalid gzip stream: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var totalBytes int64
+	hasKext := false
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("invalid tar stream: %w", err)
+		}
+		if hdr.Size < 0 {
+			return fmt.Errorf("invalid negative tar entry size: %s", hdr.Name)
+		}
+		clean := strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
+		if strings.HasPrefix(clean, "/") {
+			return fmt.Errorf("absolute tar entry not allowed: %s", hdr.Name)
+		}
+		for _, seg := range strings.Split(clean, "/") {
+			if seg == ".." {
+				return fmt.Errorf("unsafe tar entry path: %s", hdr.Name)
+			}
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			continue
+		case tar.TypeReg:
+		default:
+			return fmt.Errorf("unsupported tar entry type %d for %s", hdr.Typeflag, hdr.Name)
+		}
+		totalBytes += hdr.Size
+		if totalBytes > maxUploadedOCBytes {
+			return errors.New("uploaded OpenCore bundle exceeds maximum size")
+		}
+		if strings.HasPrefix(clean, "Kexts/") && strings.Contains(clean, ".kext/") {
+			hasKext = true
+		}
+		if clean == "kernel-patches.json" {
+			if hdr.Size > 4<<20 {
+				return errors.New("kernel-patches.json exceeds size limit")
+			}
+			patchBytes, rerr := io.ReadAll(io.LimitReader(tr, 4<<20+1))
+			if rerr != nil {
+				return fmt.Errorf("read kernel-patches.json in upload: %w", rerr)
+			}
+			if _, perr := parseKernelPatchesJSON(patchBytes); perr != nil {
+				return perr
+			}
+		}
+	}
+	if !hasKext {
+		return errors.New("uploaded OpenCore bundle contains no Kexts/*.kext files")
+	}
+	return nil
 }
 
 func unpackTarGz(tgzPath, dstDir string) error {
@@ -308,8 +429,16 @@ func buildFinalOpenCoreImage(ocZip, vsmcZip, ocBundleDir, fwDir, macAddr, resolu
 	}
 
 	var patches []ggKernelPatchJSON
-	if rawPatches, err := os.ReadFile(filepath.Join(ocBundleDir, "kernel-patches.json")); err == nil {
-		_ = json.Unmarshal(rawPatches, &patches)
+	rawPatches, err := os.ReadFile(filepath.Join(ocBundleDir, "kernel-patches.json"))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("read kernel-patches.json: %w", err)
+		}
+	} else {
+		patches, err = parseKernelPatchesJSON(rawPatches)
+		if err != nil {
+			return "", err
+		}
 	}
 	cfgXML, err := buildFinalGoldenGatePlist(sampleXML, kextsDir, drvDir, patches, macAddr, resolution)
 	if err != nil {

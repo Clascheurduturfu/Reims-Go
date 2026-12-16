@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -27,6 +28,28 @@ type engineManifestJSON struct {
 		Repository string `json:"repository"`
 		Commit     string `json:"commit"`
 	} `json:"sources"`
+}
+
+var reEngineID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+func validateEngineID(id string) error {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) || !reEngineID.MatchString(id) {
+		return fmt.Errorf("invalid Golden Gate engine id %q", id)
+	}
+	return nil
+}
+
+func safeEngineDestDir(runtimesDir, id string) (string, error) {
+	if err := validateEngineID(id); err != nil {
+		return "", err
+	}
+	kindRoot := filepath.Clean(filepath.Join(runtimesDir, RuntimeKind))
+	dstDir := filepath.Clean(filepath.Join(kindRoot, id))
+	rel, err := filepath.Rel(kindRoot, dstDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("engine id %q resolves outside %s", id, kindRoot)
+	}
+	return dstDir, nil
 }
 
 // LocalEngineInfo describes an existing Reims Golden Gate engine package found
@@ -83,7 +106,7 @@ func DetectLocalEngines() []LocalEngineInfo {
 			}
 			dir := filepath.Join(root, entry.Name())
 			meta, err := readEngineMeta(dir)
-			if err != nil || !strings.EqualFold(meta.Kind, RuntimeKind) {
+			if err != nil || !strings.EqualFold(meta.Kind, RuntimeKind) || validateEngineID(meta.ID) != nil {
 				continue
 			}
 			if _, ok := hasAllEngineFiles(dir); !ok {
@@ -105,7 +128,8 @@ func readEngineMeta(dir string) (engineManifestJSON, error) {
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return meta, err
 	}
-	if strings.TrimSpace(meta.ID) == "" {
+	meta.ID = strings.TrimSpace(meta.ID)
+	if meta.ID == "" {
 		meta.ID = filepath.Base(dir)
 	}
 	return meta, nil
@@ -153,10 +177,16 @@ func ImportLocalEngine(ctx context.Context, cfg *config.Config, srcDir string) (
 	if err != nil {
 		return rt.Installed{}, fmt.Errorf("read reims-engine.json: %w", err)
 	}
+	if !strings.EqualFold(strings.TrimSpace(meta.Kind), RuntimeKind) {
+		return rt.Installed{}, fmt.Errorf("unsupported engine kind %q (want %q)", meta.Kind, RuntimeKind)
+	}
+	dstDir, err := safeEngineDestDir(cfg.RuntimesDir(), meta.ID)
+	if err != nil {
+		return rt.Installed{}, err
+	}
 	if missing, ok := hasAllEngineFiles(srcDir); !ok {
 		return rt.Installed{}, fmt.Errorf("Golden Gate engine is missing %s", missing)
 	}
-	dstDir := filepath.Join(cfg.RuntimesDir(), RuntimeKind, meta.ID)
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return rt.Installed{}, err
 	}
@@ -197,10 +227,16 @@ func DownloadAndInstallEngine(ctx context.Context, cfg *config.Config, onStep fu
 	if err != nil {
 		meta = engineManifestJSON{Schema: 1, ID: pinnedEngineTag, Kind: RuntimeKind}
 	}
+	if strings.TrimSpace(meta.Kind) != "" && !strings.EqualFold(strings.TrimSpace(meta.Kind), RuntimeKind) {
+		return rt.Installed{}, fmt.Errorf("downloaded engine has unsupported kind %q (want %q)", meta.Kind, RuntimeKind)
+	}
+	dstDir, err := safeEngineDestDir(cfg.RuntimesDir(), meta.ID)
+	if err != nil {
+		return rt.Installed{}, err
+	}
 	if missing, ok := hasAllEngineFiles(srcDir); !ok {
 		return rt.Installed{}, fmt.Errorf("downloaded Golden Gate engine is missing %s", missing)
 	}
-	dstDir := filepath.Join(cfg.RuntimesDir(), RuntimeKind, meta.ID)
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return rt.Installed{}, err
 	}

@@ -211,3 +211,38 @@ func TestWaitIPSWBuildCompletionDetectsIOError(t *testing.T) {
 		t.Fatalf("expected disk I/O error abort, got: %v", err)
 	}
 }
+
+func TestKernelPatchValidationRejectsMalformedInputs(t *testing.T) {
+	if _, err := parseKernelPatchesJSON([]byte(`{not-json`)); err == nil {
+		t.Fatal("expected error for malformed kernel-patches.json")
+	}
+	badCases := []struct {
+		name  string
+		patch ggKernelPatchJSON
+	}{
+		{"empty find", ggKernelPatchJSON{Enabled: true, Find: "", Replace: "90"}},
+		{"invalid find hex", ggKernelPatchJSON{Enabled: true, Find: "zzzz", Replace: "9090"}},
+		{"invalid replace hex", ggKernelPatchJSON{Enabled: true, Find: "9090", Replace: "zz"}},
+		{"mismatched replace len", ggKernelPatchJSON{Enabled: true, Find: "9090", Replace: "90"}},
+		{"mismatched mask len", ggKernelPatchJSON{Enabled: true, Find: "9090", Replace: "c3c3", Mask: "ff"}},
+		{"mismatched replace mask len", ggKernelPatchJSON{Enabled: true, Find: "9090", Replace: "c3c3", ReplaceMask: "ff"}},
+	}
+	tmp := t.TempDir()
+	for _, tc := range badCases {
+		if _, err := buildFinalGoldenGatePlist([]byte(minimalSamplePlist), tmp, tmp, []ggKernelPatchJSON{tc.patch}, "3c:22:fb:11:22:33", "1920x1080"); err == nil {
+			t.Fatalf("case %q: expected error, got nil", tc.name)
+		}
+	}
+	good := ggKernelPatchJSON{
+		Arch:       "x86_64",
+		Comment:    "Valid patch",
+		Enabled:    true,
+		Find:       "9090",
+		Replace:    "c3c3",
+		Mask:       "ffff",
+		Identifier: "kernel",
+	}
+	if _, err := buildFinalGoldenGatePlist([]byte(minimalSamplePlist), tmp, tmp, []ggKernelPatchJSON{good}, "3c:22:fb:11:22:33", "1920x1080"); err != nil {
+		t.Fatalf("valid patch unexpectedly failed: %v", err)
+	}
+}

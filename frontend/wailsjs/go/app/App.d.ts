@@ -10,8 +10,8 @@ import {driver} from '../models';
 import {plugin} from '../models';
 import {netproxy} from '../models';
 import {guesttools} from '../models';
-import {runtime} from '../models';
 import {installer} from '../models';
+import {runtime} from '../models';
 import {http} from '../models';
 import {dataroot} from '../models';
 
@@ -118,6 +118,8 @@ export function GetGuestToolsHostDNS(arg1:string):Promise<app.GuestToolsHostDNSS
 export function GetHostDNSConfig():Promise<guesttools.HostDNSConfig>;
 
 export function GetLicenseTexts():Promise<app.LicenseTexts>;
+
+export function GetPinnedARMRelease():Promise<installer.Release>;
 
 export function GetPluginSettings(arg1:string,arg2:string):Promise<Record<string, any>>;
 

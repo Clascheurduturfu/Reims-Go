@@ -145,7 +145,7 @@ def _search_ioreg_serial(node: object, serial: str) -> str | None:
     return None
 
 
-def find_disk_by_serial(serial: str, min_bytes: int = 10 * (1 << 30)) -> str:
+def find_disk_by_serial(serial: str, min_bytes: int = 10 * (1 << 30), allow_fallback: bool = False) -> str:
     try:
         io_plist = plistlib.loads(subprocess.check_output(['ioreg', '-r', '-c', 'IOBlockStorageDevice', '-a']))
         hit = _search_ioreg_serial(io_plist, serial)
@@ -156,10 +156,11 @@ def find_disk_by_serial(serial: str, min_bytes: int = 10 * (1 << 30)) -> str:
     try:
         txt = subprocess.check_output(['ioreg', '-r', '-c', 'IOBlockStorageDevice'], text=True, errors='replace')
         matched_serial = False
+        serial_pat = re.compile(rf'"Serial Number"\s*=\s*"{re.escape(serial)}\s*"')
         for ln in txt.splitlines():
             if 'IOBlockStorageDevice' in ln and '+-o' in ln:
                 matched_serial = False
-            if f'"{serial}"' in ln and 'Serial Number' in ln:
+            if serial_pat.search(ln):
                 matched_serial = True
             elif matched_serial:
                 m = re.search(r'"BSD Name"\s*=\s*"(disk\d+)"', ln)
@@ -170,7 +171,9 @@ def find_disk_by_serial(serial: str, min_bytes: int = 10 * (1 << 30)) -> str:
     out = subprocess.check_output(['diskutil', 'list', '-plist', 'physical'])
     plist = plistlib.loads(out)
     exact: list[str] = []
+    sized: list[str] = []
     fallback: list[str] = []
+    work_bytes = 91500 * (1 << 20)
     for d in plist.get('AllDisksAndPartitions', []):
         dev = d.get('DeviceIdentifier')
         if not dev:
@@ -183,30 +186,38 @@ def find_disk_by_serial(serial: str, min_bytes: int = 10 * (1 << 30)) -> str:
             continue
         if info.get('Removable', False) or info.get('RemovableMedia', False):
             continue
-        sz = info.get('TotalSize', 0)
-        work_bytes = 91500 * (1 << 20)
-        if serial == 'GGWORK01' and (sz == work_bytes or 85 * (1 << 30) <= sz <= 92 * (1 << 30)):
-            return dev
-        if serial == 'GGTARGET01' and sz != work_bytes and sz >= 50 * (1 << 30):
-            if not (info.get('Internal', False) and d.get('Partitions')):
-                return dev
         if info.get('Internal', False) and d.get('Partitions'):
             continue
+        sz = info.get('TotalSize', 0)
+        if serial == 'GGWORK01' and (sz == work_bytes or 85 * (1 << 30) <= sz <= 92 * (1 << 30)) and not d.get('Partitions'):
+            sized.append(dev)
+        elif serial == 'GGTARGET01' and sz != work_bytes and sz >= 50 * (1 << 30) and not d.get('Partitions'):
+            sized.append(dev)
         if sz >= min_bytes and not d.get('Partitions'):
             fallback.append(dev)
     if exact:
         return exact[-1]
-    if fallback:
-        return fallback[-1]
-    raise RuntimeError(f'Could not find attached disk with serial={serial!r}')
+    if allow_fallback:
+        if len(sized) == 1:
+            print(f'WARN: serial {serial!r} not reported by guest; using unique size-matched disk /dev/{sized[0]}', flush=True)
+            return sized[0]
+        if len(fallback) == 1:
+            print(f'WARN: serial {serial!r} not reported by guest; using unique unpartitioned fallback disk /dev/{fallback[0]}', flush=True)
+            return fallback[0]
+        raise RuntimeError(
+            f'Ambiguous disk fallback for serial={serial!r} (sized={sized}, fallback={fallback}); refusing destructive write'
+        )
+    raise RuntimeError(
+        f'Could not find attached disk matching serial={serial!r} (pass --allow-serial-fallback to enable heuristic matching)'
+    )
 
 
-def ensure_work_volume(work_serial: str, fallback_dir: Path) -> Path:
+def ensure_work_volume(work_serial: str, fallback_dir: Path, allow_fallback: bool = False) -> Path:
     mnt = Path('/Volumes/GGWORK')
     if mnt.is_dir():
         return mnt
     try:
-        dev = find_disk_by_serial(work_serial, min_bytes=20 * (1 << 30))
+        dev = find_disk_by_serial(work_serial, min_bytes=20 * (1 << 30), allow_fallback=allow_fallback)
     except RuntimeError:
         fallback_dir.mkdir(parents=True, exist_ok=True)
         return fallback_dir
@@ -730,6 +741,8 @@ def main() -> int:
     p.add_argument('--work-serial', default='GGWORK01')
     p.add_argument('--work', type=Path, default=Path('/private/var/tmp/gg-ipsw-build'))
     p.add_argument('--resume', action='store_true')
+    p.add_argument('--allow-serial-fallback', action='store_true',
+                   help='Allow unique size/unpartitioned disk fallback when NVMe serial is not exposed')
     args = p.parse_args()
 
     base_bridge = args.bridge_url.rstrip('/')
@@ -738,7 +751,7 @@ def main() -> int:
     upload_url = args.upload_url or f'{base_bridge}/upload-oc'
     ipsw_url = args.ipsw_url or f'{base_bridge}/source.ipsw'
 
-    work = ensure_work_volume(args.work_serial, args.work) / 'build'
+    work = ensure_work_volume(args.work_serial, args.work, allow_fallback=args.allow_serial_fallback) / 'build'
     resumed = args.resume and (work / 'gg-cache-images.txt').is_file() and (work / 'kit' / 'hao-patcher' / 'store' / 'artifacts' / 'qemu-reference-efi').is_dir()
     if resumed:
         emit_guest_progress(62, 'Resuming build from /Volumes/GGWORK/build…')
@@ -746,7 +759,7 @@ def main() -> int:
         pins = json.loads((kit_dir / 'pins.json').read_text(encoding='utf-8'))
         ipsw_bin_dir = work / 'ipsw-bin'
         os.environ['PATH'] = f"{ipsw_bin_dir}:{os.environ.get('PATH', '')}"
-        target_disk = find_disk_by_serial(args.target_serial)
+        target_disk = find_disk_by_serial(args.target_serial, allow_fallback=args.allow_serial_fallback)
         patcher_dir = kit_dir / 'hao-patcher'
         inputs_common = patcher_dir / 'pipeline' / 'inputs' / 'common'
         inputs_donor = patcher_dir / 'pipeline' / 'inputs' / pins['golden_gate']['donor_build']
@@ -849,7 +862,7 @@ def main() -> int:
             tf.extractall(ipsw_bin_dir)
         os.environ['PATH'] = f"{ipsw_bin_dir}:{os.environ.get('PATH', '')}"
 
-        target_disk = find_disk_by_serial(args.target_serial)
+        target_disk = find_disk_by_serial(args.target_serial, allow_fallback=args.allow_serial_fallback)
         emit_guest_progress(40, f'Preparing target disk /dev/{target_disk}…')
 
         patcher_dir = kit_dir / 'hao-patcher'

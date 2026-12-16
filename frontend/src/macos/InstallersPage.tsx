@@ -85,6 +85,7 @@ export const InstallersPage: React.FC<Props> = ({
   const [cacheError, setCacheError] = useState(false)
   const [releases, setReleases] = useState<Release[] | null>(null)
   const [releasesErr, setReleasesErr] = useState('')
+  const [pinnedARM, setPinnedARM] = useState<Release | null>(null)
   const [confirmDelete, setConfirmDelete] = useState('')
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const lastRefreshRef = useRef(refreshSignal)
@@ -246,7 +247,24 @@ export const InstallersPage: React.FC<Props> = ({
 
   const matchedTaskIDs = new Set<string>()
   const armHost = hostCapabilities(host).hosted_ipsw
-  const armImage = armHost && cached?.find((item) => item.kind === 'ipsw' && !item.partial && item.path)
+  useEffect(() => {
+    if (!armHost) return
+    let live = true
+    api.GetPinnedARMRelease()
+      .then((rel) => { if (live) setPinnedARM(rel) })
+      .catch((e) => { console.warn('[installers] GetPinnedARMRelease failed:', e) })
+    return () => { live = false }
+  }, [armHost])
+  const armImage = armHost ? cached?.find((item) => {
+    if (item.kind !== 'ipsw' || item.partial || !item.path) return false
+    if (pinnedARM?.version && pinnedARM?.build) return matchesRestoreImage(item, pinnedARM.version, pinnedARM.build)
+    return macOSMajor(item.version, item.title, item.name) === 27
+  }) : undefined
+  const armVersion = armImage?.version || pinnedARM?.version || ''
+  const armBuild = armImage?.build || pinnedARM?.build || ''
+  const armBytes = armImage?.bytes || pinnedARM?.size || 0
+  const armTitle = armImage?.title || pinnedARM?.title || 'macOS Golden Gate'
+  const armMajor = macOSMajor(armVersion, armTitle) ?? 27
   const cachedRows: DownloadedRow[] = (cached ?? []).filter((item) => releaseKind === 'ipsw' ? item.kind === 'ipsw' : !armHost || item.kind !== 'ipsw').map((c) => {
     const active = findActiveCachedTask(activeInstallerTasks, c)
     if (active) {
@@ -493,16 +511,16 @@ export const InstallersPage: React.FC<Props> = ({
               <div className="v2-rel-row">
                 <div className="v2-rel-left">
                   <span className="release-art v2-img-art">
-                    <VersionArt shape="tile" major={27} name="macOS Golden Gate" />
+                    <VersionArt shape="tile" major={armMajor} name={armTitle} />
                   </span>
                   <div className="v2-rel-copy">
                     <div className="v2-rel-row-title">
                       <span>{tr('armRestoreGroup')}</span>
-                      <span className="v2-rel-ver mono tnum">27.2.1 (26B131)</span>
+                      {armVersion && <span className="v2-rel-ver mono tnum">{armBuild ? `${armVersion} (${armBuild})` : armVersion}</span>}
                       <span className="badge rg-p-badge">Beta</span>
                       <span className="badge rg-p-badge">IPSW</span>
                     </div>
-                    <div className="v2-rel-meta">25.6 GB</div>
+                    {armBytes > 0 && <div className="v2-rel-meta tnum">{gb(armBytes)}</div>}
                   </div>
                 </div>
                 <div className="v2-rel-right">

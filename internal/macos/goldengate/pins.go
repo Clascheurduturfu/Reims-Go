@@ -26,8 +26,9 @@ const (
 	pinnedEngineZipSHA  = "3d1882e952cf66ef86144b06b45c60ad7d87748ab4cb42ebbd5985805c0d27bc"
 	pinnedEngineZipURL  = "https://github.com/tqmane/reims-golden-gate/releases/download/" + pinnedEngineTag + "/" + pinnedEngineZipName
 
-	pinnedBoardID      = "Mac-CFF7D910A743CAAF"
-	pinnedIPSWURL      = "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/UniversalMac_27.2.1_26B131_Restore.ipsw"
+	pinnedBoardID = "Mac-CFF7D910A743CAAF"
+	// Keep pinnedIPSWURL / pinnedIPSWSHA in sync with internal/service/image/arm.go.
+	pinnedIPSWURL = "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/UniversalMac_27.2.1_26B131_Restore.ipsw"
 	pinnedIPSWSHA      = "233e85a09887579d47d0b195e7db72be7f204261059c6946f719acf6b300814f"
 	pinnedDonorKDKURL  = "https://github.com/dortania/KdkSupportPkg/releases/download/25G342/Kernel_Debug_Kit_26.7.3_build_25G342.dmg"
 	pinnedDonorKDKSHA  = "219f27c7e039b6ab3426496e0d5852d55a31d00b3d3984d855cba04377c5dba0"

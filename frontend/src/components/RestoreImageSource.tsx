@@ -7,21 +7,11 @@ import { hostCapabilities } from '../lib/hostCapabilities'
 import { cachedRestoreImage, matchesRestoreImage, restoreImageChoiceKey, restoreImageChoices } from '../lib/restoreImages'
 import { findActiveInstallerTask, taskDetail, taskInstallerKind, taskInstallerPhase, taskStopAction } from '../lib/tasks'
 import type { CachedInstaller, HostReport, Locale, Release, Task } from '../types'
-import { installer } from '../../wailsjs/go/models'
 import { Button } from '../ui/controls'
 import { PopupSelect, SetGroup, SetRow } from '../ui/settings'
 import { api } from '../wails'
 
 type Source = 'apple' | 'local'
-
-const PINNED_MACOS27_RELEASE = installer.Release.createFrom({
-  product: 'macOS-27.2.1-ipsw',
-  title: 'macOS Golden Gate',
-  version: '27.2.1',
-  build: '26B131',
-  posted: '',
-  size: 25595954706,
-})
 
 interface Props {
   locale: Locale
@@ -64,14 +54,19 @@ export function RestoreImageSource({ locale, host, tasks, initialImage, disabled
   }, [source, tasksSig, catalogRequest])
   useEffect(() => {
     if (source !== 'apple') return
-    if (!appleVZ) {
-      setReleaseErr('')
-      setLatest(PINNED_MACOS27_RELEASE)
-      return
-    }
     let live = true
     setReleaseErr('')
     setLatest(undefined)
+    if (!appleVZ) {
+      api.GetPinnedARMRelease().then((rel) => {
+        if (live) setLatest(rel ?? null)
+      }).catch((error) => {
+        if (!live) return
+        setLatest(null)
+        setReleaseErr(parseAppError(error).summary)
+      })
+      return () => { live = false }
+    }
     api.ListOfflineReleases().then((items) => {
       if (live) setLatest(items?.[0] ?? null)
     }).catch((error) => {

@@ -3,6 +3,9 @@ package goldengate
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -25,6 +28,7 @@ type bridgeProgressPayload struct {
 // Range proxying, progress reporting, and /upload-oc for Zero-Donor builds.
 type ipswBridgeServer struct {
 	port       int
+	authToken  string
 	ln         net.Listener
 	srv        *http.Server
 	client     *http.Client
@@ -42,23 +46,45 @@ type ipswBridgeServer struct {
 	failCh     chan string
 }
 
+func newBridgeAuthToken() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
 func startIPSWBridgeServer(
 	routes map[string]string,
 	memRoutes map[string][]byte,
 	proxySHAs map[string]string,
 	uploadDest string,
+	bootstrapFn func(port int, token string) []byte,
 	onProgress func(pct int, msg string),
 ) (*ipswBridgeServer, error) {
+	token, err := newBridgeAuthToken()
+	if err != nil {
+		return nil, err
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	clonedMem := make(map[string][]byte, len(memRoutes)+1)
+	for k, v := range memRoutes {
+		clonedMem[k] = v
+	}
+	if bootstrapFn != nil {
+		clonedMem["/bootstrap.sh"] = bootstrapFn(port, token)
+	}
 	b := &ipswBridgeServer{
-		port:       ln.Addr().(*net.TCPAddr).Port,
+		port:       port,
+		authToken:  token,
 		ln:         ln,
 		client:     newDownloadClient(),
 		routes:     routes,
-		memRoutes:  memRoutes,
+		memRoutes:  clonedMem,
 		proxySHAs:  proxySHAs,
 		uploadDest: uploadDest,
 		onProgress: onProgress,
@@ -93,8 +119,36 @@ func (b *ipswBridgeServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (b *ipswBridgeServer) handlePost(w http.ResponseWriter, r *http.Request) {
+func (b *ipswBridgeServer) authorizeRequest(r *http.Request) (string, bool) {
 	reqPath := r.URL.Path
+	var presented string
+	if rest, ok := strings.CutPrefix(reqPath, "/t/"); ok {
+		tok, tail, hasSlash := strings.Cut(rest, "/")
+		if !hasSlash || tok == "" {
+			return reqPath, false
+		}
+		presented = tok
+		reqPath = "/" + tail
+	} else if hdr := strings.TrimSpace(r.Header.Get("X-Bridge-Token")); hdr != "" {
+		presented = hdr
+	} else if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
+		presented = q
+	}
+	if presented == "" || b.authToken == "" {
+		return reqPath, false
+	}
+	if subtle.ConstantTimeCompare([]byte(presented), []byte(b.authToken)) != 1 {
+		return reqPath, false
+	}
+	return reqPath, true
+}
+
+func (b *ipswBridgeServer) handlePost(w http.ResponseWriter, r *http.Request) {
+	reqPath, authed := b.authorizeRequest(r)
+	if !authed {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 256<<20))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -118,6 +172,10 @@ func (b *ipswBridgeServer) handlePost(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK\n"))
 	case "/upload-oc":
+		if err := validateOpenCoreBundleTarGz(body); err != nil {
+			http.Error(w, "invalid OpenCore bundle: "+err.Error(), http.StatusBadRequest)
+			return
+		}
 		b.activeOnce.Do(func() { close(b.activeCh) })
 		if err := os.MkdirAll(filepath.Dir(b.uploadDest), 0o755); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -136,7 +194,11 @@ func (b *ipswBridgeServer) handlePost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *ipswBridgeServer) handleGetOrHead(w http.ResponseWriter, r *http.Request) {
-	reqPath := r.URL.Path
+	reqPath, authed := b.authorizeRequest(r)
+	if (strings.HasPrefix(r.URL.Path, "/t/") || reqPath == "/bootstrap.sh") && !authed {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	if reqPath == "/bootstrap.sh" || reqPath == "/guest_assemble_driver.py" {
 		b.activeOnce.Do(func() { close(b.activeCh) })
 	}

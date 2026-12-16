@@ -33,6 +33,7 @@ type ggProfile struct {
 	OverlayMode     bool   `json:"overlay_mode,omitempty"`
 	SourceDir       string `json:"source_dir,omitempty"`
 	StorageDir      string `json:"storage_dir,omitempty"`
+	StorageOwned    bool   `json:"storage_owned,omitempty"`
 	BaseDisk        string `json:"base_disk,omitempty"`
 	ActiveDisk      string `json:"active_disk"`
 	OpenCore        string `json:"opencore"`
@@ -634,6 +635,7 @@ func (d *GoldenGateDriver) Create(ctx context.Context, req driver.CreateRequest,
 	}
 	if isCustomStorage && profile.ImportMode != "link" {
 		profile.StorageDir = storageDir
+		profile.StorageOwned = ownsStorageDir
 	}
 	if err := driver.WriteOwnerDriver(dir, d.ID()); err != nil {
 		return err

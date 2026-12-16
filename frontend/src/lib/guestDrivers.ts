@@ -10,7 +10,10 @@ export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boole
   return drivers.filter((driver) => {
     if (host && !driverRunnerReady(driver.id, host)) return false
     if (driver.runtime_kind === STAMBHA_RUNTIME_KIND) return hasStambha
-    if (driver.runtime_kind === GOLDEN_GATE_RUNTIME_KIND) return hasGoldenGate || (driver.builtin === true && (!host || hostCapabilities(host).windows_runtime))
+    if (driver.runtime_kind === GOLDEN_GATE_RUNTIME_KIND) {
+      if (host && !hostCapabilities(host).windows_runtime) return false
+      return hasGoldenGate || driver.builtin === true
+    }
     return driver.runtime_kind === 'external' || hasRuntime
   })
 }
@@ -18,12 +21,15 @@ export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boole
 export function defaultGuestDriver(drivers: DriverSummary[], host: HostPlatform, installerKind?: InstallerKind): DriverSummary | undefined {
   const legacy = drivers.find((driver) => isMacOSDriver(driver.id))
   if (installerKind === 'ipsw') {
-    if (hostCapabilities(host).hosted_ipsw) {
+    const caps = hostCapabilities(host)
+    if (caps.hosted_ipsw) {
       const stambha = drivers.find((driver) => driver.builtin && driver.id === STAMBHA_DRIVER_ID && !!driver.create_schema?.properties?.restore_ipsw)
       if (stambha) return stambha
     }
-    const gg = drivers.find((driver) => driver.builtin && driver.id === GOLDEN_GATE_DRIVER_ID && !!driver.create_schema?.properties?.restore_ipsw)
-    if (gg) return gg
+    if (caps.windows_runtime) {
+      const gg = drivers.find((driver) => driver.builtin && driver.id === GOLDEN_GATE_DRIVER_ID && !!driver.create_schema?.properties?.restore_ipsw)
+      if (gg) return gg
+    }
     return drivers.find((driver) => !!restoreImageField(driver, host))
   }
   if (installerKind) return legacy
@@ -31,7 +37,12 @@ export function defaultGuestDriver(drivers: DriverSummary[], host: HostPlatform,
 }
 
 export function restoreImageField(driver: DriverSummary, host: HostPlatform): string | undefined {
-  if (hostCapabilities(host).provider !== 'apple_vz' && driver.id !== GOLDEN_GATE_DRIVER_ID) return undefined
+  const caps = hostCapabilities(host)
+  if (driver.id === GOLDEN_GATE_DRIVER_ID) {
+    if (!caps.windows_runtime) return undefined
+  } else if (caps.provider !== 'apple_vz') {
+    return undefined
+  }
   return Object.entries(driver.create_schema?.properties ?? {}).find(([, prop]) => hasRestoreImagePicker(driver, prop))?.[0]
 }
 

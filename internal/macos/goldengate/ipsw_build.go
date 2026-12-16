@@ -60,10 +60,11 @@ func resolveOVMFPair(engineDir string) (codePath, varsPath string, err error) {
 	return "", "", fmt.Errorf("could not locate OVMF firmware inside Golden Gate engine %s", engineDir)
 }
 
-func buildBootstrapScript(bridgePort int, pythonSHA, targetSerial, workSerial string) []byte {
+func buildBootstrapScript(bridgePort int, authToken, pythonSHA, targetSerial, workSerial string) []byte {
 	rep := strings.NewReplacer(
 		"\r\n", "\n",
 		"__BRIDGE_URL__", fmt.Sprintf("http://10.0.2.2:%d", bridgePort),
+		"__BRIDGE_TOKEN__", authToken,
 		"__PYTHON_SHA__", pythonSHA,
 		"__TARGET_SERIAL__", targetSerial,
 		"__WORK_SERIAL__", workSerial,
@@ -246,7 +247,7 @@ func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeS
 		return qmp.TypeStrokes(ctx, conn, strokes, 35*time.Millisecond, 55*time.Millisecond, nil)
 	}
 
-	fetchCmd := fmt.Sprintf("curl -fsSL http://10.0.2.2:%d/bootstrap.sh -o /tmp/b.sh\n", srv.port)
+	fetchCmd := fmt.Sprintf("curl -fsSL http://10.0.2.2:%d/t/%s/bootstrap.sh -o /tmp/b.sh\n", srv.port, srv.authToken)
 	for attempt := 1; attempt <= 3; attempt++ {
 		if logf != nil {
 			logf("Opening Recovery Terminal (attempt %d/3)...", attempt)
@@ -291,6 +292,44 @@ func driveRecoveryTerminal(ctx context.Context, conn *qmp.Conn, srv *ipswBridgeS
 		_, _ = conn.Screendump(failPPM)
 	}
 	return errors.New("Recovery Terminal did not contact host HTTP bridge after 3 attempts")
+}
+
+func buildRecoveryQEMUArgs(ovmfCode, recVars, recImg, workDisk, outDisk, serialLog, smcOSK string, buildVCPUs, qmpPort int) []string {
+	smcDev := "isa-applesmc"
+	if strings.TrimSpace(smcOSK) != "" {
+		smcDev += ",osk=" + strings.ReplaceAll(smcOSK, ",", ",,")
+	}
+	return []string{
+		"-L", filepath.ToSlash(filepath.Dir(ovmfCode)),
+		"-accel", "whpx,hyperv=off",
+		"-machine", "q35,memory-backend=ram,max-ram-below-4g=1G",
+		"-object", "memory-backend-ram,id=ram,size=8192M",
+		"-cpu", staticCPUModel,
+		"-smp", fmt.Sprintf("%d,sockets=1,cores=%d,threads=1", buildVCPUs, buildVCPUs),
+		"-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
+		"-global", "ICH9-LPC.disable_s3=1",
+		"-global", "ICH9-LPC.disable_s4=1",
+		"-device", smcDev,
+		"-drive", "if=pflash,format=raw,readonly=on,file=" + qemuOptPath(ovmfCode),
+		"-drive", "if=pflash,format=raw,file=" + qemuOptPath(recVars),
+		"-smbios", "type=2",
+		"-device", "ich9-ahci,id=sata,addr=0x2",
+		"-drive", "id=recov,if=none,format=raw,snapshot=on,file=" + qemuOptPath(recImg),
+		"-device", "ide-hd,bus=sata.2,drive=recov,bootindex=1",
+		"-device", "qemu-xhci,id=xhci,addr=0x5,p2=8,p3=6,conditional-intr-mapping=on",
+		"-device", "usb-kbd,id=kbd,bus=xhci.0",
+		"-device", "usb-tablet,id=tablet,bus=xhci.0",
+		"-drive", "id=ggwork,if=none,format=qcow2,cache=writeback,discard=unmap,file=" + qemuOptPath(workDisk),
+		"-device", "nvme,drive=ggwork,serial=GGWORK01",
+		"-drive", "id=ggtarget,if=none,format=qcow2,cache=writeback,discard=unmap,file=" + qemuOptPath(outDisk),
+		"-device", "nvme,drive=ggtarget,serial=GGTARGET01",
+		"-netdev", "user,id=net0",
+		"-device", "virtio-net-pci,netdev=net0",
+		"-vga", "std",
+		"-display", "none",
+		"-serial", "file:" + qemuOptPath(serialLog),
+		"-qmp", fmt.Sprintf("tcp:127.0.0.1:%d,server=on,wait=off", qmpPort),
+	}
 }
 
 func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile *ggProfile, ipswPath string, diskGiB int, stdout io.Writer) (buildErr error) {
@@ -416,57 +455,31 @@ func runIPSWBuild(ctx context.Context, cfg config.Config, vmDir string, profile 
 		"/rgfx_pointer_fix.py":      bytes.Clone(rgfxPointerFixPy),
 		"/guest-tools-agent.py":     bytes.Clone(guestToolsAgentPy),
 	}
-	srv, err := startIPSWBridgeServer(routes, memRoutes, proxySHAs, uploadTgz, func(pct int, msg string) {
-		logf("[%d%%] %s", pct, msg)
-	})
+	srv, err := startIPSWBridgeServer(
+		routes,
+		memRoutes,
+		proxySHAs,
+		uploadTgz,
+		func(port int, token string) []byte {
+			return buildBootstrapScript(port, token, strings.ToLower(pinnedPythonX8664.SHA256), "GGTARGET01", "GGWORK01")
+		},
+		func(pct int, msg string) {
+			logf("[%d%%] %s", pct, msg)
+		},
+	)
 	if err != nil {
 		return err
 	}
 	defer srv.Close()
-	memRoutes["/bootstrap.sh"] = buildBootstrapScript(srv.port, strings.ToLower(pinnedPythonX8664.SHA256), "GGTARGET01", "GGWORK01")
 
 	qmpPort, err := allocateFreeLocalPort()
 	if err != nil {
 		return err
 	}
-	smcDev := "isa-applesmc"
-	if strings.TrimSpace(profile.SMCOSK) != "" {
-		smcDev += ",osk=" + strings.ReplaceAll(profile.SMCOSK, ",", ",,")
-	}
 	buildVCPUs := recoveryBuildVCPUs(runtime.NumCPU())
 	serialLog := filepath.Join(workDir, "recovery-serial.log")
 	scrPPM := filepath.Join(workDir, "rec-screen.ppm")
-	qemuArgs := []string{
-		"-L", filepath.ToSlash(filepath.Dir(ovmfCode)),
-		"-accel", "whpx,hyperv=off",
-		"-machine", "q35,memory-backend=ram,max-ram-below-4g=1G",
-		"-object", "memory-backend-ram,id=ram,size=8192M",
-		"-cpu", staticCPUModel,
-		"-smp", fmt.Sprintf("%d,sockets=1,cores=%d,threads=1", buildVCPUs, buildVCPUs),
-		"-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
-		"-global", "ICH9-LPC.disable_s3=1",
-		"-global", "ICH9-LPC.disable_s4=1",
-		"-device", smcDev,
-		"-drive", "if=pflash,format=raw,readonly=on,file=" + qemuOptPath(ovmfCode),
-		"-drive", "if=pflash,format=raw,file=" + qemuOptPath(recVars),
-		"-smbios", "type=2",
-		"-device", "ich9-ahci,id=sata,addr=0x2",
-		"-drive", "id=recov,if=none,format=raw,snapshot=on,file=" + qemuOptPath(recImg),
-		"-device", "ide-hd,bus=sata.2,drive=recov,bootindex=1",
-		"-device", "qemu-xhci,id=xhci,addr=0x5,p2=8,p3=6,conditional-intr-mapping=on",
-		"-device", "usb-kbd,id=kbd,bus=xhci.0",
-		"-device", "usb-tablet,id=tablet,bus=xhci.0",
-		"-drive", "id=ggwork,if=none,format=qcow2,cache=writeback,discard=unmap,file=" + qemuOptPath(workDisk),
-		"-device", "nvme,drive=ggwork,serial=GGWORK01",
-		"-drive", "id=ggtarget,if=none,format=qcow2,cache=writeback,discard=unmap,file=" + qemuOptPath(outDisk),
-		"-device", "nvme,drive=ggtarget,serial=GGTARGET01",
-		"-netdev", "user,id=net0",
-		"-device", "virtio-net-pci,netdev=net0",
-		"-vga", "std",
-		"-display", "none",
-		"-serial", "file:" + qemuOptPath(serialLog),
-		"-qmp", fmt.Sprintf("tcp:127.0.0.1:%d,server=on,wait=off", qmpPort),
-	}
+	qemuArgs := buildRecoveryQEMUArgs(ovmfCode, recVars, recImg, workDisk, outDisk, serialLog, profile.SMCOSK, buildVCPUs, qmpPort)
 
 	logf("[28%%] Booting Zero-Donor macOS Recovery builder (%d vCPUs)...", buildVCPUs)
 	qCtx, qCancel := context.WithTimeout(ctx, 4*time.Hour)

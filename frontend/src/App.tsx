@@ -605,7 +605,15 @@ export const App: React.FC = () => {
               onNewVM={() => void wizard.openWizard()} onExportDiagnostics={() => { void actions.handleExportDiagnostics() }}
               onImportLocalImage={state ? (pickerTitle) => {
                 void api.PickFile(pickerTitle, '*.ipsw;*.dmg;*.iso;*.img')
-                  .then((path) => { if (path) void wizard.openWizardWithInstaller(detectLocalInstaller(path)) })
+                  .then((path) => {
+                    if (!path) return
+                    const detected = detectLocalInstaller(path)
+                    if (!detected) {
+                      fail(tr('failGeneric'), new Error(`Unsupported installer file: ${path}`))
+                      return
+                    }
+                    void wizard.openWizardWithInstaller(detected)
+                  })
                   .catch((e) => fail(tr('failGeneric'), e))
               } : undefined}
               onDisplayNameSaved={(refKey, n) => setDisplayNames((m) => ({ ...m, [refKey]: n }))}

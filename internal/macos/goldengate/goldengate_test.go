@@ -374,12 +374,83 @@ func TestResolveStorageDirSafety(t *testing.T) {
 	if _, _, _, err := resolveStorageDir(regDir, customRoot, "gg-ssd"); err == nil {
 		t.Fatal("expected error when destination already contains disks/current.qcow2")
 	}
-	cleanupCustomStorageDir(ggProfile{StorageDir: got, ImportMode: "ipsw"})
+	// Owned custom storage directory is removed in full.
+	cleanupCustomStorageDir(ggProfile{StorageDir: got, StorageOwned: true, ImportMode: "ipsw"})
 	if _, err := os.Stat(got); !os.IsNotExist(err) {
-		t.Fatalf("expected custom storage dir %q to be removed on cleanup", got)
+		t.Fatalf("expected owned custom storage dir %q to be removed on cleanup", got)
 	}
 	if _, err := os.Stat(customRoot); err != nil {
 		t.Fatalf("parent customRoot should never be removed: %v", err)
+	}
+
+	// Pre-existing (unowned) custom storage directory must preserve unrelated user files on Delete.
+	sharedDir := filepath.Join(customRoot, "shared-user-dir")
+	vmDisk := filepath.Join(sharedDir, "disks", "current.qcow2")
+	vmOC := filepath.Join(sharedDir, "firmware", "opencore-1.0.8", "OpenCore.img")
+	vmVars := filepath.Join(sharedDir, "firmware", "OVMF_VARS.fd")
+	userNote := filepath.Join(sharedDir, "important-user-file.txt")
+	otherDisk := filepath.Join(sharedDir, "disks", "other-unrelated.txt")
+	for _, p := range []string{vmDisk, vmOC, vmVars, userNote, otherDisk} {
+		writeDummyFile(t, p, 32)
+	}
+	cleanupCustomStorageDir(ggProfile{
+		StorageDir:   sharedDir,
+		StorageOwned: false,
+		ImportMode:   "ipsw",
+		ActiveDisk:   vmDisk,
+		OpenCore:     vmOC,
+		FirmwareVars: vmVars,
+	})
+	for _, removed := range []string{vmDisk, vmOC, vmVars} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Fatalf("expected VM artifact %q to be removed", removed)
+		}
+	}
+	for _, kept := range []string{sharedDir, userNote, otherDisk} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected pre-existing user path %q to survive Delete: %v", kept, err)
+		}
+	}
+}
+
+func TestImportLocalEngineRejectsUnsafeIDAndWrongKind(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := &config.Config{DataRoot: filepath.Join(tmp, "data")}
+
+	makeSrc := func(dirName, id, kind string) string {
+		src := filepath.Join(tmp, dirName)
+		for _, rel := range RuntimeFiles() {
+			writeDummyFile(t, filepath.Join(src, filepath.FromSlash(rel)), 16)
+		}
+		raw, err := json.Marshal(engineManifestJSON{Schema: 1, ID: id, Kind: kind})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "reims-engine.json"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+
+	for _, badID := range []string{"../escape", `..\..\escape`, "a/b", `a\b`, "..", "."} {
+		src := makeSrc("bad-"+strings.NewReplacer("/", "_", `\`, "_", ".", "d").Replace(badID), badID, RuntimeKind)
+		if _, err := ImportLocalEngine(context.Background(), cfg, src); err == nil {
+			t.Fatalf("ImportLocalEngine accepted unsafe engine ID %q", badID)
+		}
+	}
+
+	wrongKind := makeSrc("wrong-kind", "valid-id-1", "stambha-hosted")
+	if _, err := ImportLocalEngine(context.Background(), cfg, wrongKind); err == nil {
+		t.Fatal("ImportLocalEngine accepted non-golden-gate engine kind")
+	}
+
+	valid := makeSrc("good", "gg-engine-test-1", RuntimeKind)
+	inst, err := ImportLocalEngine(context.Background(), cfg, valid)
+	if err != nil {
+		t.Fatalf("ImportLocalEngine failed on valid engine: %v", err)
+	}
+	if inst.Commit != "gg-engine-test-1" {
+		t.Fatalf("Commit = %q, want gg-engine-test-1", inst.Commit)
 	}
 }
 

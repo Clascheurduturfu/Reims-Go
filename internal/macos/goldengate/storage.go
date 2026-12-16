@@ -58,6 +58,24 @@ func resolveStorageDir(regDir, customRoot, vmName string) (storageDir string, is
 	return target, true, !existed, nil
 }
 
+func pathWithinDir(target, root string) bool {
+	t := strings.TrimSpace(target)
+	r := strings.TrimSpace(root)
+	if t == "" || r == "" {
+		return false
+	}
+	tClean := filepath.Clean(t)
+	rClean := filepath.Clean(r)
+	rel, err := filepath.Rel(rClean, tClean)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
 func cleanupCustomStorageDir(p ggProfile) {
 	dir := strings.TrimSpace(p.StorageDir)
 	if dir == "" {
@@ -68,7 +86,34 @@ func cleanupCustomStorageDir(p ggProfile) {
 	}
 	switch p.ImportMode {
 	case "ipsw", "copy", "overlay":
+	default:
+		return
+	}
+	if p.StorageOwned {
 		_ = os.RemoveAll(dir)
+		return
+	}
+	// Pre-existing user directory: remove only known VM files and Reims-Go-created
+	// subtrees, then remove parent directories only if they are empty.
+	for _, f := range []string{p.ActiveDisk, p.OpenCore, p.FirmwareCode, p.FirmwareVars, p.ToolsISO} {
+		if pathWithinDir(f, dir) {
+			_ = os.Remove(f)
+		}
+	}
+	for _, sub := range []string{
+		filepath.Join(dir, "firmware", "opencore-1.0.8"),
+		filepath.Join(dir, "dev-test"),
+		filepath.Join(dir, ".build-tmp"),
+	} {
+		_ = os.RemoveAll(sub)
+	}
+	for _, maybeEmpty := range []string{
+		filepath.Join(dir, "disks"),
+		filepath.Join(dir, "firmware"),
+		filepath.Join(dir, "tools"),
+		dir,
+	} {
+		_ = os.Remove(maybeEmpty)
 	}
 }
 

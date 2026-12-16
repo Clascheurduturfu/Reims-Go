@@ -50,7 +50,13 @@ test('Windows exposes only the managed drivers with their matching runtime', () 
 })
 
 test('cached IPSW routes only to the trusted native restore driver', () => {
+  const gg = { id: 'builtin.driver.golden-gate', runtime_kind: 'golden-gate', builtin: true, create_schema: { properties: { restore_ipsw: restore } } }
   assert.equal(defaultGuestDriver([thirdParty, legacy, native], mac, 'ipsw'), native)
+  assert.equal(defaultGuestDriver([gg, thirdParty, legacy, native], mac, 'ipsw'), native)
+  assert.equal(defaultGuestDriver([gg, thirdParty, legacy], mac, 'ipsw'), undefined)
+  assert.deepEqual(eligibleGuestDrivers([legacy, gg, native], true, false, mac, true), [legacy, native])
+  assert.equal(restoreImageField(gg, mac), undefined)
+  assert.equal(restoreImageField(gg, win), 'restore_ipsw')
   assert.equal(defaultGuestDriver([thirdParty, legacy], mac, 'ipsw'), undefined)
   assert.equal(defaultGuestDriver([legacy, native], win, 'ipsw'), undefined)
   assert.equal(restoreImageField(native, mac), 'restore_path')

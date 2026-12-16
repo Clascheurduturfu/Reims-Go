@@ -40,18 +40,32 @@ export function macOSMajor(release: string | undefined, ...hints: (string | unde
   return null
 }
 
+const SUPPORTED_LOCAL_IMAGE_EXT = /\.(ipsw|dmg|iso|img)$/i
+
 /** Infer CachedInstaller metadata quickly from a user-picked local restore/installer file. */
-export function detectLocalInstaller(path: string): CachedInstaller {
+export function detectLocalInstaller(path: string): CachedInstaller | null {
   const file = path.split(/[\\/]/).pop() || path
-  const isIPSW = /\.ipsw$/i.test(file)
-  const verMatch = /(\d{2}\.\d+(?:\.\d+)?)/.exec(file)
-  const major = verMatch ? Number(verMatch[1].split('.')[0]) : fromText(file)
-  const version = verMatch ? verMatch[1] : major !== null ? String(major) : ''
+  const extMatch = SUPPORTED_LOCAL_IMAGE_EXT.exec(file)
+  if (!extMatch) return null
+  const isIPSW = extMatch[1].toLowerCase() === 'ipsw'
+  const stem = file.replace(/\.[^.]+$/, '')
+  let version = ''
+  for (const m of stem.matchAll(/(?:^|[_\s-])(\d{1,2}\.\d+(?:\.\d+)?)(?=[_.\s-]|$)/g)) {
+    const major = Number(m[1].split('.')[0])
+    if (major >= 10 && major <= 60) {
+      version = m[1]
+      break
+    }
+  }
+  const major = version ? Number(version.split('.')[0]) : fromText(stem)
+  if (!version && major !== null) version = String(major)
+  const buildMatch = /(?:^|[_\s-])(\d{2}[A-Z]\d{2,4}[a-z]?)(?=[_\s-]|$)/.exec(stem)
   return {
     path,
     name: file,
-    title: file.replace(/\.[^.]+$/, ''),
+    title: stem,
     version,
+    build: buildMatch?.[1],
     bytes: 0,
     partial: false,
     kind: isIPSW ? 'ipsw' : 'online',

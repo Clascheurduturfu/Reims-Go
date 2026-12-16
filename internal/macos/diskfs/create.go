@@ -293,6 +293,21 @@ func assignBuildSFNs(node *buildNode) {
 	}
 }
 
+func lfnCodeUnits(name string) []uint16 {
+	u16 := utf16.Encode([]rune(name))
+	if len(u16) == 0 || len(u16)%13 != 0 {
+		u16 = append(u16, 0x0000)
+		for len(u16)%13 != 0 {
+			u16 = append(u16, 0xFFFF)
+		}
+	}
+	return u16
+}
+
+func lfnEntryCount(name string) uint64 {
+	return uint64(len(lfnCodeUnits(name)) / 13)
+}
+
 func dirEntryCount(node *buildNode, isRoot bool) uint64 {
 	count := uint64(2) // '.' + '..'
 	if isRoot {
@@ -300,8 +315,7 @@ func dirEntryCount(node *buildNode, isRoot bool) uint64 {
 	}
 	for _, ch := range node.children {
 		if ch.needsLFN {
-			u16 := utf16.Encode([]rune(ch.name))
-			count += uint64((len(u16) + 12) / 13)
+			count += lfnEntryCount(ch.name)
 		}
 		count++
 	}
@@ -496,11 +510,7 @@ func sfnChecksum(sfn [11]byte) byte {
 
 func packLFNEntries(name string, sfn [11]byte) []byte {
 	chk := sfnChecksum(sfn)
-	u16 := utf16.Encode([]rune(name))
-	u16 = append(u16, 0x0000)
-	for len(u16)%13 != 0 {
-		u16 = append(u16, 0xFFFF)
-	}
+	u16 := lfnCodeUnits(name)
 	chunks := len(u16) / 13
 	var out []byte
 	for idx := chunks; idx >= 1; idx-- {
@@ -601,6 +611,9 @@ func writeBuildTree(f *os.File, node *buildNode, parentCluster uint32, dataOff i
 	}
 	dirBuf = append(dirBuf, make([]byte, 32)...) // end marker
 	paddedLen := int(uint64(node.clusters) * clusterBytes)
+	if len(dirBuf) > paddedLen {
+		return fmt.Errorf("FAT32 directory %q encoded %d bytes exceeding allocated %d bytes", node.name, len(dirBuf), paddedLen)
+	}
 	if len(dirBuf) < paddedLen {
 		dirBuf = append(dirBuf, make([]byte, paddedLen-len(dirBuf))...)
 	}

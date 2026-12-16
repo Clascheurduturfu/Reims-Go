@@ -1,17 +1,18 @@
 #!/bin/bash
 set -euo pipefail
 BRIDGE="__BRIDGE_URL__"
+TOKEN="__BRIDGE_TOKEN__"
 curl -fsS -X POST -H "Content-Type: application/json" \
-  -d '{"pct":30,"message":"Recovery Terminal connected, preparing work disk..."}' "$BRIDGE/progress" >/dev/null 2>&1 || true
+  -d '{"pct":30,"message":"Recovery Terminal connected, preparing work disk..."}' "$BRIDGE/t/$TOKEN/progress" >/dev/null 2>&1 || true
 report_fail() {
   local rc="$1" msg="$2"
   msg="${msg//\"/\'}"
   curl -fsS -X POST -H "Content-Type: application/json" \
-    -d "{\"pct\":-1,\"message\":\"$msg (exit $rc)\"}" "$BRIDGE/progress" >/dev/null 2>&1 || true
+    -d "{\"pct\":-1,\"message\":\"$msg (exit $rc)\"}" "$BRIDGE/t/$TOKEN/progress" >/dev/null 2>&1 || true
   /sbin/halt -q >/dev/null 2>&1 || /sbin/shutdown -h now >/dev/null 2>&1 || true
 }
 WORK_DEV="$(ioreg -rc IOBlockStorageDevice | /usr/bin/perl -ne '
-  if (/"Device Characteristics"/) { $m = /"Serial Number"\s*=\s*"__WORK_SERIAL__"/ ? 1 : 0; }
+  if (/"Device Characteristics"/) { $m = /"Serial Number"\s*=\s*"__WORK_SERIAL__\s*"/ ? 1 : 0; }
   if ($m && /"BSD Name"\s*=\s*"(disk\d+)"/) { print $1; exit; }
 ' || true)"
 if [ -z "$WORK_DEV" ]; then
@@ -62,7 +63,8 @@ curl -fsSL "$BRIDGE/rgfx_pointer_fix.py" -o "$ROOT/rgfx_pointer_fix.py"
 curl -fsSL "$BRIDGE/guest_assemble_driver.py" -o "$ROOT/gg_drv.py"
 set +e
 "$ROOT/bootpy/bin/python3.12" -X utf8 "$ROOT/gg_drv.py" \
-  --bridge-url "$BRIDGE" --target-serial "__TARGET_SERIAL__" --work-serial "__WORK_SERIAL__" 2>&1 | tee /tmp/gg_drv.log
+  --bridge-url "$BRIDGE" --progress-url "$BRIDGE/t/$TOKEN/progress" --upload-url "$BRIDGE/t/$TOKEN/upload-oc" \
+  --target-serial "__TARGET_SERIAL__" --work-serial "__WORK_SERIAL__" 2>&1 | tee /tmp/gg_drv.log
 rc=${PIPESTATUS[0]}
 if [ "$rc" -ne 0 ]; then
   tail_msg="$(tail -n 6 /tmp/gg_drv.log 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
