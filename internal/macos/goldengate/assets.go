@@ -19,3 +19,6 @@ var guestToolsAgentPy []byte
 
 //go:embed assets/bootstrap.sh.tmpl
 var recoveryBootstrapTemplate string
+
+//go:embed assets/apply-golden-gate-tweaks.command
+var goldenGateTweaksScript string

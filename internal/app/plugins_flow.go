@@ -240,6 +240,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	a.shell.pluginsReloading = false
 	a.mu.Unlock()
 
+	go a.registerExistingGuestTools(context.Background())
 	fetch.SetDefaultDownloader(a.activeDownloader)
 
 	restoreCtx, restoreCancel := context.WithTimeout(initLifeCtx, pluginInitTimeout)

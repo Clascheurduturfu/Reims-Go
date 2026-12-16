@@ -208,7 +208,7 @@ func TestBuildQEMUArgsCarriesLoadBearingFlags(t *testing.T) {
 		MAC:          "3c:22:fb:6e:fe:74",
 		Audio:        "dsound",
 	}
-	args := buildQEMUArgs(eng, `C:\Data Root\vms\gg`, `C:\Tmp\gg.sock`, p, 54321, `C:\Data Root\tools\ReimsTools.iso`)
+	args := buildQEMUArgs(eng, `C:\Data Root\vms\gg`, `C:\Tmp\gg.sock`, p, 54321, `C:\Data Root\tools\ReimsTools.iso`, `C:\Data Root\cache\gg-tools.img`)
 	joined := strings.Join(args, " ")
 	for _, needle := range []string{
 		"memory-backend=ram,max-ram-below-4g=1G",
@@ -220,6 +220,8 @@ func TestBuildQEMUArgsCarriesLoadBearingFlags(t *testing.T) {
 		"-device reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,displays=1,resolution=1920x1080,",
 		"-qmp unix:C:/Tmp/gg.sock,server=on,wait=off",
 		"id=tools,if=none,format=raw,media=cdrom,readonly=on",
+		"id=reimstools,if=none,format=raw,readonly=on,file=C:/Data Root/cache/gg-tools.img",
+		"usb-storage,id=reimstools-dev,drive=reimstools,bus=xhci.0",
 	} {
 		if !strings.Contains(joined, needle) {
 			t.Fatalf("QEMU args missing %q:\n%s", needle, joined)
@@ -373,5 +375,28 @@ func TestResolveStorageDirSafety(t *testing.T) {
 	}
 	if _, err := os.Stat(customRoot); err != nil {
 		t.Fatalf("parent customRoot should never be removed: %v", err)
+	}
+}
+
+func TestGoldenGateGuestToolsHooksAndTweaks(t *testing.T) {
+	if s := TweaksCommandScript(); !strings.Contains(s, "METAL_ERROR_MODE") || !strings.Contains(s, "pmset -a sleep 0") {
+		t.Fatalf("TweaksCommandScript missing expected tweaks:\n%s", s)
+	}
+	drv := NewDriver(func() config.Config { return config.Config{DataRoot: t.TempDir()} })
+	var builtName, builtDir string
+	drv.SetGuestToolsHooks(GuestToolsHooks{
+		BuildImage: func(name, dir string) error {
+			builtName, builtDir = name, dir
+			return nil
+		},
+		ImagePath: func(name string) string { return `C:\Cache\` + name + `-tools.img` },
+	})
+	imgPath, warn := drv.prepareGuestToolsForStart(`D:\vms\gg`, "gg-vm", true)
+	if warn != "" || imgPath != `C:\Cache\gg-vm-tools.img` || builtName != "gg-vm" || builtDir != `D:\vms\gg` {
+		t.Fatalf("mountDisk=true: got img=%q warn=%q built=(%q,%q)", imgPath, warn, builtName, builtDir)
+	}
+	noImg, warn := drv.prepareGuestToolsForStart(`D:\vms\gg`, "gg-vm", false)
+	if warn != "" || noImg != "" {
+		t.Fatalf("mountDisk=false: got img=%q warn=%q", noImg, warn)
 	}
 }

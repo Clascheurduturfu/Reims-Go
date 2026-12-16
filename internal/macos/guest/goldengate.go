@@ -11,6 +11,10 @@ import (
 
 func goldengateDefinition(ver string, cb builtin.HostCallbacks, desiredFn func(string, bool) bool) plugin.PluginDef {
 	drv := goldengate.NewDriver(cb.GetConfig, cb.ConsoleImages)
+	drv.SetGuestToolsHooks(goldengate.GuestToolsHooks{
+		BuildImage: cb.BuildGuestToolsImage,
+		ImagePath:  cb.GuestToolsImg,
+	})
 	pack := plugin.RuntimeKindContribution{
 		Kind:          drv.RuntimeKind(),
 		Name:          plugin.LocalizedText{ZhCN: "Golden Gate 运行时 (macOS 27)", EnUS: "Golden Gate Runtime (macOS 27)"},

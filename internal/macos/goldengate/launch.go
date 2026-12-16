@@ -63,7 +63,7 @@ func qemuOptPath(p string) string {
 	return reims.EscapeQEMUOptPath(filepath.ToSlash(p))
 }
 
-func buildQEMUArgs(eng rt.Installed, vmDir, qmpSock string, p ggProfile, sshPort int, toolsISO string) []string {
+func buildQEMUArgs(eng rt.Installed, vmDir, qmpSock string, p ggProfile, sshPort int, toolsISO, guestToolsImg string) []string {
 	shareQEMU := filepath.Join(eng.Dir, "share", "qemu")
 	romPath := filepath.Join(eng.Dir, "share", "reims", "ReimsGraphics.rom")
 	serialLog := filepath.Join(vmDir, "serial.log")
@@ -123,6 +123,12 @@ func buildQEMUArgs(eng rt.Installed, vmDir, qmpSock string, p ggProfile, sshPort
 		args = append(args,
 			"-drive", "id=tools,if=none,format=raw,media=cdrom,readonly=on,file="+qemuOptPath(toolsISO),
 			"-device", "ide-cd,id=tools,bus=sata.5,drive=tools",
+		)
+	}
+	if strings.TrimSpace(guestToolsImg) != "" {
+		args = append(args,
+			"-drive", "id=reimstools,if=none,format=raw,readonly=on,file="+qemuOptPath(guestToolsImg),
+			"-device", "usb-storage,id=reimstools-dev,drive=reimstools,bus=xhci.0",
 		)
 	}
 	return args
@@ -206,6 +212,12 @@ func (d *GoldenGateDriver) Start(ctx context.Context, req driver.StartRequest) (
 			return fmt.Errorf("allocate SSH host port: %w", err)
 		}
 		toolsISO := strings.TrimSpace(p.ToolsISO)
+		guestToolsImg, gtWarn := d.prepareGuestToolsForStart(dir, name, p.mountGuestToolsDisk())
+		if gtWarn != "" && stdout != nil {
+			fmt.Fprintln(stdout, gtWarn)
+		} else if guestToolsImg != "" && stdout != nil {
+			fmt.Fprintf(stdout, "Attached Guest Tools disk (REIMSTOOLS: %s)\n", guestToolsImg)
+		}
 		gpuSel := resolveGPUSelection(rep, p.GPU)
 		if p.AMDUnifiedLayer && strings.EqualFold(gpuSel.TargetVendor, "1002") {
 			layerDir, layerErr := ensureAMDUnifiedLayer(ctx, &cfg, p.SourceDir)
@@ -219,7 +231,7 @@ func (d *GoldenGateDriver) Start(ctx context.Context, req driver.StartRequest) (
 		}
 		qemuExe := filepath.Join(eng.Dir, "bin", "qemu-system-x86_64.exe")
 		binDir := filepath.Dir(qemuExe)
-		args := buildQEMUArgs(eng, dir, sock, p, sshPort, toolsISO)
+		args := buildQEMUArgs(eng, dir, sock, p, sshPort, toolsISO, guestToolsImg)
 		env := buildLaunchEnv(rt.BuildChildEnv(&cfg, eng), binDir, gpuSel, p.AMDUnifiedLayer)
 
 		cmd := exec.Command(qemuExe, args...)

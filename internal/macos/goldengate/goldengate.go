@@ -27,8 +27,9 @@ const (
 )
 
 type GoldenGateDriver struct {
-	config func() config.Config
-	images driver.ConsoleFrameImages
+	config     func() config.Config
+	images     driver.ConsoleFrameImages
+	guestTools GuestToolsHooks
 }
 
 var (
@@ -85,14 +86,14 @@ func (*GoldenGateDriver) Keymap() string          { return "" }
 
 func (*GoldenGateDriver) Capabilities() []string {
 	// Keep adopted Golden Gate VMs safe: omit snapshot/resize/disk_optimize/opencore.
-	return []string{driver.CapQMP, driver.CapSSH, driver.CapAffinity, "serial_log"}
+	return []string{driver.CapQMP, driver.CapSSH, driver.CapAffinity, driver.CapGuestTools, "serial_log"}
 }
 
 func (d *GoldenGateDriver) SettingsSchema() *plugin.SettingsSchema {
 	minCPUs, maxCPUs := float64(1), float64(64)
 	return &plugin.SettingsSchema{
 		Scope: "vm",
-		Order: []string{"memory", "cpus", "resolution", "gpu", "amd_unified_layer", "tools_iso"},
+		Order: []string{"memory", "cpus", "resolution", "gpu", "amd_unified_layer", "guest_tools_disk", "tools_iso"},
 		Properties: map[string]plugin.SettingProperty{
 			"memory": {
 				Type:  "string",
@@ -121,6 +122,15 @@ func (d *GoldenGateDriver) SettingsSchema() *plugin.SettingsSchema {
 				Description: plugin.LocalizedText{
 					ZhCN: "仅在独立 AMD 显卡子进程内注入，避免 macOS 27 UI 交替暗影",
 					EnUS: "Scoped only to the child QEMU process on discrete AMD GPUs to fix macOS 27 Liquid Glass alternating dark shadows",
+				},
+				Default: true,
+			},
+			"guest_tools_disk": {
+				Type:  "boolean",
+				Title: plugin.LocalizedText{ZhCN: "挂载宿客协作镜像（REIMSTOOLS）", EnUS: "Mount Guest Tools disk (REIMSTOOLS)"},
+				Description: plugin.LocalizedText{
+					ZhCN: "启动时自动生成并挂载 REIMSTOOLS 只读卷，用于安装剪贴板互通、共享文件夹与 Golden Gate 稳定性优化",
+					EnUS: "Dynamically builds and mounts the read-only REIMSTOOLS USB disk on boot for clipboard sync, shared folders, and Golden Gate stability tweaks",
 				},
 				Default: true,
 			},
@@ -380,6 +390,7 @@ func (d *GoldenGateDriver) Show(_ context.Context, name string) (driver.VMInfo, 
 			"graphics":           "reims-vgpu",
 			"gpu":                p.GPU,
 			"amd_unified_layer":  p.AMDUnifiedLayer,
+			"guest_tools_disk":   p.mountGuestToolsDisk(),
 			"tools_iso":          p.ToolsISO,
 			"disk_controller":    "sata",
 			"disk_actual_bytes":  diskActual,
